@@ -32,8 +32,10 @@ CI (`.github/workflows/ci.yml`) runs `typecheck` → `test` → `build` on Node 
   - `runner.ts` — Config loader, glob matcher, single-file preview/apply, incremental vault catch-up.
   - `preview-modal.ts` — Dry-run probability inspector modal with Apply button.
   - `bulk-modals.ts` — Capped bulk launch modal, cancellable progress modal, and summary-first paginated review modal with lazy per-file diffs and Markdown report export.
+  - `agent-skill.ts` — Bundled `skills/obsidian-decisions/SKILL.md` loader, hidden-folder `vault.adapter` installer (`.agents/skills/obsidian-decisions/SKILL.md`), and live guide builder.
+  - `cli-handlers.ts` — Registers `decisions:help`, `decisions:validate`, `decisions:dry-run`, and `decisions:install-skill` via `registerCliHandler` (no-op on mobile/older Obsidian).
   - `file-suggest.ts` — Obsidian `AbstractInputSuggest` inline file suggester and `FuzzySuggestModal` Browse picker for `.md` / `.yaml` / `.yml` rulesets.
-  - `settings-tab.ts` — `SecretComponent` picker, ruleset path with file picker + validator + example creator, model selector, per-device auto-run toggle, cooldown.
+  - `settings-tab.ts` — `SecretComponent` picker, ruleset path with file picker + validator + example creator, model selector, per-device auto-run toggle, cooldown, Agent Skill install/copy buttons.
 - **`src/main.ts`** — Plugin entry point, commands, status bar, debounced `modify` listener.
 
 ## Important Constraints

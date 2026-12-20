@@ -1,9 +1,11 @@
 import { Notice, Plugin, TFile } from "obsidian";
+import { buildLiveAgentGuide } from "./plugin/agent-skill";
 import {
   BulkDryRunProgressModal,
   BulkReviewModal,
   BulkRunConfigModal,
 } from "./plugin/bulk-modals";
+import { registerDecisionsCliHandlers } from "./plugin/cli-handlers";
 import { DecisionsPreviewModal } from "./plugin/preview-modal";
 import { DecisionsRunner } from "./plugin/runner";
 import {
@@ -26,6 +28,7 @@ export default class DecisionsPlugin extends Plugin {
     this.addSettingTab(new DecisionsSettingTab(this.app, this));
     this.statusBarEl = this.addStatusBarItem();
     this.setStatus("Decisions: idle");
+    registerDecisionsCliHandlers(this);
 
     this.addCommand({
       id: "classify-active-preview",
@@ -109,6 +112,28 @@ export default class DecisionsPlugin extends Plugin {
 
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
+  }
+
+  async getAgentGuide(): Promise<{
+    markdown: string;
+    json: Record<string, unknown>;
+  }> {
+    const loaded = await this.runner.loadConfig();
+    const rulesets = loaded.config
+      ? Object.entries(loaded.config.rulesets).map(([id, r]) => ({
+          id,
+          glob: r.glob,
+          version: r.version,
+        }))
+      : [];
+    return buildLiveAgentGuide({
+      version: this.manifest.version,
+      rulesetPath: this.settings.rulesetPath,
+      model: loaded.config?.model ?? this.settings.model,
+      rulesets,
+      configErrors: loaded.config ? [] : loaded.errors,
+      configExists: loaded.exists,
+    });
   }
 
   private setStatus(text: string): void {

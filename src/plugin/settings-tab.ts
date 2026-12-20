@@ -1,5 +1,10 @@
 import { Notice, PluginSettingTab, SecretComponent, Setting, type App } from "obsidian";
 import type DecisionsPlugin from "../main";
+import {
+  getBundledAgentSkill,
+  installVaultAgentSkill,
+  VAULT_AGENT_SKILL_PATH,
+} from "./agent-skill";
 import { RulesetFileModal, RulesetFileSuggest } from "./file-suggest";
 import {
   getDeviceAutoRunEnabled,
@@ -211,6 +216,38 @@ export class DecisionsSettingTab extends PluginSettingTab {
               await this.plugin.saveSettings();
             }
           })
+      );
+
+    new Setting(containerEl).setName("Agent & CLI integration").setHeading();
+
+    new Setting(containerEl)
+      .setName("Agent skill")
+      .setDesc(
+        `Install the bundled SKILL.md to ${VAULT_AGENT_SKILL_PATH} (auto-discovered vault-wide by AI agents). Pairs with \`obsidian decisions:help\`, \`decisions:validate\`, and \`decisions:dry-run\`.`
+      )
+      .addButton((button) =>
+        button.setButtonText("Install / Update skill").onClick(async () => {
+          try {
+            const outcome = await installVaultAgentSkill(this.app);
+            new Notice(
+              `${outcome.updated ? "Updated" : "Installed"} Agent Skill at ${outcome.path}`
+            );
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            new Notice(`Failed to install Agent Skill: ${message}`);
+          }
+        })
+      )
+      .addButton((button) =>
+        button.setButtonText("Copy skill").onClick(async () => {
+          try {
+            await navigator.clipboard.writeText(getBundledAgentSkill());
+            new Notice("Copied Decisions Agent Skill to clipboard.");
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            new Notice(`Failed to copy skill: ${message}`);
+          }
+        })
       );
 
     new Setting(containerEl).setName("Advanced").setHeading();

@@ -90,6 +90,18 @@ decisions_state:
 - **Run incremental catch-up across vault** — When **Require dry-run approval for bulk runs** is enabled (default), evaluates up to your batch cap (default `50`) and opens the summary + lazy diff review modal before writing anything.
 - **Bulk classify / backfill (dry-run & approve)…** — Choose a ruleset (or all), optional single-field backfill, batch cap (`20` / `50` / `100` / `250` / `All`), and force re-evaluation. Supports value distributions, triage/risk filtering, collapsed lazy per-file diffs (paginated at 50 rows/page), Markdown report export, and a stale-edit guard that skips notes modified after the dry run.
 
+## Agent Skill & Obsidian CLI
+
+The plugin bundles a single-source-of-truth Agent Skill ([`skills/obsidian-decisions/SKILL.md`](./skills/obsidian-decisions/SKILL.md)) directly into `main.js`.
+
+- **Install in your vault:** Click **Install / Update skill** in **Settings → Decisions → Agent & CLI integration** (or run `obsidian decisions:install-skill`). This writes `.agents/skills/obsidian-decisions/SKILL.md` so AI agents auto-discover it vault-wide.
+- **Copy to clipboard:** Click **Copy skill** to paste the instructions into another agent.
+- **Obsidian CLI commands** (registered via `registerCliHandler`; run serially):
+  - `obsidian decisions:help [format=markdown|json]` — Returns live vault config (`rulesetPath`, `model`, loaded rulesets) plus the bundled Agent Skill.
+  - `obsidian decisions:validate [format=text|json]` — Validates your configured ruleset note or YAML file.
+  - `obsidian decisions:dry-run path="<note.md>" [force=true] [format=text|json]` — Runs a non-destructive single-note dry run and returns probabilities + unified diff.
+  - `obsidian decisions:install-skill` — Installs or refreshes `.agents/skills/obsidian-decisions/SKILL.md`.
+
 ## Development
 
 ```bash

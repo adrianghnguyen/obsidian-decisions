@@ -1,0 +1,116 @@
+---
+name: obsidian-decisions
+description: Configure, validate, and safely operate the Obsidian Decisions plugin (YAML/Markdown rulesets powered by Google's Gemini Decisions API). Use when creating or editing `Decisions Rules.md` / `decisions.yaml`, tuning confidence thresholds or rubrics, planning backfills, triaging `needs_triage` notes, or running `obsidian decisions:*` CLI commands.
+---
+
+# Obsidian Decisions Skill
+
+The **Decisions** plugin (`obsidian-decisions`) evaluates Obsidian notes against closed-set rulesets using Google's **Gemini Decisions API** (`gemini-decision-2` / `gemini-decision-1`) to populate YAML frontmatter, controlled tags, and triage flags with calibrated probabilities.
+
+## Ruleset Format (Markdown Preferred)
+
+The default ruleset path is `Decisions Rules.md` (raw `.yaml` / `.yml` files with a top-level `rulesets:` map are also supported). The configured ruleset note is automatically excluded from matching any ruleset glob.
+
+Use optional YAML frontmatter (`model:` and/or `rulesets:`) plus one or more fenced ```` ```yaml ````, ```` ```yml ````, or ```` ```decisions ```` code blocks. Each code block may start directly with a ruleset ID (shorthand) or wrap entries under `rulesets:`.
+
+````markdown
+---
+model: gemini-decision-2
+---
+
+## Daily Notes
+
+```yaml
+daily-notes:
+  glob: "Daily Notes/*.md"
+  version: 1
+  auto_apply_threshold: 0.85
+  fields:
+    primary_theme:
+      type: choice
+      write_mode: fill_if_empty   # or: update
+      instructions: "Pick the main theme of this daily note."
+      criteria:
+        work: "Mostly job, engineering, or meetings"
+        personal: "Family, errands, hobbies, or reflection"
+    mood:
+      type: score
+      write_mode: fill_if_empty
+      instructions: "Rate overall mood."
+      criteria:
+        - "1 - Very low"
+        - "2 - Low"
+        - "3 - Neutral"
+        - "4 - Good"
+        - "5 - Great"
+    has_open_blockers:
+      type: noul
+      write_mode: update
+      instructions: "Does the note mention an unresolved blocker?"
+    contains_pii:
+      type: noul
+      write_mode: update
+      flag_above: 0.15            # asymmetric risk check
+      instructions: "Contains personal PII or secrets?"
+  tag_rules:
+    threshold: 0.80
+    write_mode: append_tags
+    candidates:
+      "#idea": "Proposes a new project or experiment"
+      "#decision": "Records an explicit decision"
+```
+````
+
+## Question Primitives
+
+- **`noul`** (yes/no probability):
+  - Standard mode: writes `true`/`false` when `confidence >= threshold` (default `auto_apply_threshold` or `0.85`); otherwise routes to `needs_triage`.
+  - Asymmetric risk mode (`flag_above`): sets boolean `p(true) >= flag_above`. Use low values (`0.10–0.20`) for PII, secrets, confidential info, or tax checks where false negatives are costly.
+- **`choice`** (single-select, 2–255 options): `criteria` maps option ID → description. Writes the winning ID when `confidence >= threshold`; otherwise logs top-2 options to `triage_suggestions`.
+- **`score`** (ordered rubric, 2–255 levels): `criteria` is an ordered array of rubric strings. If the winning level begins with an integer (e.g., `"1 - Very low"`), that integer is written; otherwise the 0-based index is written.
+- **`tag_rules`** (`write_mode: append_tags`): each candidate tag becomes a batched `noul` check. Leading `#` is stripped for Obsidian YAML `tags` and deduplicated case-insensitively.
+
+## Safety Invariants
+
+1. **Protect manual edits:** Default `write_mode: fill_if_empty` for subjective/stable metadata (`mood`, `primary_theme`, `target_area`). Reserve `update` for live state flags (`has_open_blockers`, `maturity`, `contains_pii`).
+2. **Respect `decisions_state`:** Processed notes carry a flat YAML string list:
+   ```yaml
+   decisions_state:
+     - daily-notes@v1:a4f9c12b
+     - inbox-triage@v1
+   ```
+   - The 8-character hash covers the **Markdown body only** (frontmatter stripped), so YAML edits never re-trigger classification.
+   - Set `track_body_hash: false` on run-once workflows (e.g., `inbox-triage`).
+   - **Never hand-edit hashes.** To force re-processing one note, remove its pill in Properties (or run Force re-classify). To opt a note out permanently, set `decisions_skip: true`.
+3. **Bump `version` on schema/rubric changes:** Whenever you change instructions, criteria, or add a field, increment `version` (e.g., `1` → `2`) so incremental catch-up knows which notes need re-evaluation.
+4. **Dry-run before bulk edits:** Test new/edited rulesets on one note with dry-run preview first, then run **Bulk classify / backfill** with a small cap (`20` or `50`). Capped batches resume cleanly via `decisions_state`.
+5. **Secrets stay in Keychain:** Never place API keys inside `data.json`, `Decisions Rules.md`, or `.agents/`. The plugin reads the key from Obsidian Secret Storage (`app.secretStorage`, default ID `gemini-api-key`).
+
+## Obsidian CLI Commands
+
+Always run Obsidian CLI commands **serially** (one at a time — Obsidian uses a single IPC queue).
+
+```bash
+# Full guide + live vault rulesetPath, model, and loaded ruleset IDs
+obsidian vault="<VaultName>" decisions:help format=markdown
+obsidian vault="<VaultName>" decisions:help format=json
+
+# Validate the configured ruleset note / YAML file
+obsidian vault="<VaultName>" decisions:validate format=text
+obsidian vault="<VaultName>" decisions:validate format=json
+
+# Run a single-note dry run (returns calibrated probabilities + unified diff, writes nothing)
+obsidian vault="<VaultName>" decisions:dry-run path="Daily Notes/2026-12-20.md" format=text
+obsidian vault="<VaultName>" decisions:dry-run path="Daily Notes/2026-12-20.md" force=true format=json
+
+# Install or refresh this skill at .agents/skills/obsidian-decisions/SKILL.md
+obsidian vault="<VaultName>" decisions:install-skill
+```
+
+## Recommended Workflow for Agents
+
+1. Run `decisions:help format=json` to inspect the live `rulesetPath`, `model`, and active ruleset IDs.
+2. Edit the ruleset note (`Decisions Rules.md` or configured path) — bump `version` when changing rubrics or adding fields.
+3. Run `decisions:validate` to confirm zero syntax or schema errors.
+4. Run `decisions:dry-run path="..."` on 1–2 representative notes to inspect probabilities, triage flags, and unified diffs.
+5. Remind the user to run **Bulk classify / backfill (dry-run & approve)…** in Obsidian with a capped batch (`20–50`) before approving writes across large folders.

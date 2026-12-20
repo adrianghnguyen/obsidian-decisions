@@ -12,6 +12,7 @@ const context = await esbuild.context({
   outfile: "main.js",
   minify: prod,
   sourcemap: prod ? false : "inline",
+  loader: { ".md": "text" },
   logLevel: "info",
 });
 
