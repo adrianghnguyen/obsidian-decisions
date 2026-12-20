@@ -1,0 +1,41 @@
+# AGENTS.md
+
+## Overview
+
+`obsidian-decisions` is a portable Obsidian plugin that evaluates vault notes against a vault-local `decisions.yaml` ruleset using Google's **Gemini Decisions API** (`https://generativelanguage.googleapis.com/v1beta/decisions`).
+
+Plugin id: `obsidian-decisions`.
+
+## Commands
+
+- `npm run typecheck` — `tsc --noEmit` (strict mode)
+- `npm test` — Vitest unit tests
+- `npm run build` — production esbuild bundle → `main.js` (gitignored)
+- `npm run dev` — esbuild watch mode
+
+CI (`.github/workflows/ci.yml`) runs `typecheck` → `test` → `build` on Node 22.
+
+## Architecture
+
+- **`src/core/`** — Pure TypeScript with **zero `obsidian` imports** and **zero `node:*` imports** (mobile-compatible, reusable for a future headless CLI).
+  - `types.ts` — Ruleset schema, Decisions API wire types, transport interface, evaluation result types.
+  - `ruleset-schema.ts` — YAML parser and validator (`yaml` package).
+  - `glob.ts` — Pure glob matcher (`*`, `**`, `?`, `{a,b}`).
+  - `state.ts` — Frontmatter stripping, Web Crypto SHA-256 8-char body hashing, flat `decisions_state` list helpers, `decisions_skip`.
+  - `decisions-client.ts` — Thin REST client over injectable `HttpTransport`.
+  - `evaluator.ts` — Maps ruleset fields/tag_rules to API questions and evaluates responses into `EvaluationPlan` (handling `fill_if_empty`, `update`, `flag_above`, `append_tags`, `needs_triage`, `decisions_state`).
+- **`src/plugin/`** — Thin Obsidian wrapper.
+  - `settings.ts` — Plugin settings, per-device `localStorage` `autoRunEnabled` toggle, `app.secretStorage` lookup (default secret ID: `gemini-api-key`).
+  - `transport.ts` — `requestUrl`-backed `HttpTransport`.
+  - `vault-applier.ts` — Atomic `app.fileManager.processFrontMatter` applier.
+  - `runner.ts` — Config loader, glob matcher, single-file preview/apply, incremental vault catch-up.
+  - `preview-modal.ts` — Dry-run probability inspector modal with Apply button.
+  - `settings-tab.ts` — `SecretComponent` picker, ruleset path + validator + example generator, model selector, per-device auto-run toggle, cooldown.
+- **`src/main.ts`** — Plugin entry point, commands, status bar, debounced `modify` listener.
+
+## Important Constraints
+
+- **Target ES2022:** Keep `tsconfig.json` `compilerOptions.target` and `esbuild.config.mjs` `target` at `ES2022` (Obsidian 1.15+ rejects ES5 subclassing of native `Plugin`).
+- **Mobile compatibility:** `isDesktopOnly: false`. Do not import `node:crypto`, `node:fs`, or `electron` inside `src/`. Use Web Crypto (`globalThis.crypto.subtle`) and Obsidian APIs (`requestUrl`, `app.vault`, `app.fileManager`, `app.secretStorage`).
+- **Secrets:** Never store API keys in synced `data.json`. Always use `app.secretStorage`.
+- **Deploy (sandbox first):** Copy `main.js`, `manifest.json`, and `styles.css` to your sandbox vault's `.obsidian/plugins/obsidian-decisions/` directory (e.g., `plugin-sandbox-Obsidian` or `seek-smoke-50`) and reload via `obsidian vault=<name> plugin:reload id=obsidian-decisions`. Promote to `adrian-personal` only when explicitly requested.

@@ -1,0 +1,120 @@
+import type { App } from "obsidian";
+import { DEFAULT_DECISIONS_MODEL } from "../core/decisions-client";
+
+export interface DecisionsPluginSettings {
+  apiKeySecretId: string;
+  rulesetPath: string;
+  model: string;
+  cooldownSeconds: number;
+  debugMode: boolean;
+}
+
+export const DEFAULT_SETTINGS: DecisionsPluginSettings = {
+  apiKeySecretId: "gemini-api-key",
+  rulesetPath: "decisions.yaml",
+  model: DEFAULT_DECISIONS_MODEL,
+  cooldownSeconds: 45,
+  debugMode: false,
+};
+
+export const AUTO_RUN_STORAGE_KEY = "obsidian-decisions:autoRunEnabled";
+
+/**
+ * Stored per-device in `localStorage` (not synced `data.json`) so secondary
+ * and mobile devices don't race a primary desktop on simultaneous sync edits.
+ */
+export function getDeviceAutoRunEnabled(): boolean {
+  try {
+    return window.localStorage.getItem(AUTO_RUN_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function setDeviceAutoRunEnabled(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(AUTO_RUN_STORAGE_KEY, enabled ? "true" : "false");
+  } catch {
+    // Ignore storage quota/availability errors
+  }
+}
+
+interface SecretStorageLike {
+  getSecret(id: string): string | null;
+}
+
+export function resolveApiKey(app: App, secretId: string): string {
+  const id = secretId.trim();
+  if (!id) {
+    return "";
+  }
+  const storage = (app as App & { secretStorage?: SecretStorageLike }).secretStorage;
+  return storage?.getSecret(id)?.trim() ?? "";
+}
+
+export const STARTER_RULESET_YAML = `model: gemini-decision-2
+
+rulesets:
+  daily-notes:
+    glob: "Daily Notes/*.md"
+    version: 1
+    auto_apply_threshold: 0.85
+    fields:
+      primary_theme:
+        type: choice
+        write_mode: fill_if_empty
+        instructions: "Pick the main theme of this daily note."
+        criteria:
+          work: "Mostly job, engineering, or meetings"
+          health: "Mostly exercise, sleep, medical, or nutrition"
+          personal: "Family, errands, hobbies, or reflection"
+          learning: "Reading, courses, or research"
+      mood:
+        type: score
+        write_mode: fill_if_empty
+        instructions: "Rate overall mood from the tone and events."
+        criteria:
+          - "1 - Very low"
+          - "2 - Low"
+          - "3 - Neutral"
+          - "4 - Good"
+          - "5 - Great"
+      has_open_blockers:
+        type: noul
+        write_mode: update
+        instructions: "Does the note mention an unresolved blocker or stuck task?"
+
+  inbox-triage:
+    glob: "Inbox/*.md"
+    version: 1
+    track_body_hash: false
+    auto_apply_threshold: 0.90
+    fields:
+      target_area:
+        type: choice
+        write_mode: fill_if_empty
+        instructions: "Which PARA area does this note belong to?"
+        criteria:
+          Projects: "Tied to an active deliverable with a deadline or outcome"
+          Areas: "Ongoing responsibility (health, finances, career, home)"
+          Resources: "Reference material, articles, how-tos, or general interest"
+          Archive: "Completed, obsolete, or no longer relevant"
+      actionability:
+        type: score
+        write_mode: update
+        instructions: "How immediately actionable is this note?"
+        criteria:
+          - "0 - Pure reference, no action needed"
+          - "1 - Someday/maybe idea"
+          - "2 - Concrete next step needed this week"
+          - "3 - Urgent / time-sensitive"
+    tag_rules:
+      threshold: 0.80
+      write_mode: append_tags
+      candidates:
+        "#idea": "Proposes a new project, product, or experiment"
+        "#decision": "Records a choice made or options being weighed"
+        "#person": "Primarily about a specific person or relationship"
+        "#howto": "Step-by-step instructions, commands, or troubleshooting"
+        "#buy": "Something to purchase or compare before buying"
+`;

@@ -1,0 +1,173 @@
+export type WriteMode = "fill_if_empty" | "update";
+
+export interface NoulFieldCriteria {
+  true_description?: string;
+  false_description?: string;
+}
+
+export interface NoulFieldRule {
+  type: "noul";
+  instructions: string;
+  write_mode?: WriteMode;
+  threshold?: number;
+  flag_above?: number;
+  criteria?: NoulFieldCriteria;
+}
+
+export interface ChoiceFieldRule {
+  type: "choice";
+  instructions: string;
+  criteria: Record<string, string>;
+  write_mode?: WriteMode;
+  threshold?: number;
+}
+
+export interface ScoreFieldRule {
+  type: "score";
+  instructions: string;
+  criteria: string[];
+  write_mode?: WriteMode;
+  threshold?: number;
+}
+
+export type FieldRule = NoulFieldRule | ChoiceFieldRule | ScoreFieldRule;
+
+export interface TagRulesConfig {
+  threshold?: number;
+  write_mode?: "append_tags";
+  candidates: Record<string, string>;
+}
+
+export interface RulesetConfig {
+  glob: string;
+  version: number;
+  track_body_hash?: boolean;
+  auto_apply_threshold?: number;
+  fields: Record<string, FieldRule>;
+  tag_rules?: TagRulesConfig;
+}
+
+export interface DecisionsConfig {
+  model?: string;
+  rulesets: Record<string, RulesetConfig>;
+}
+
+// Gemini Decisions API wire types
+export interface NoulApiQuestion {
+  type: "noul";
+  instructions: string;
+  criteria?: NoulFieldCriteria;
+}
+
+export interface ChoiceApiQuestion {
+  type: "choice";
+  instructions: string;
+  criteria: Record<string, string>;
+}
+
+export interface ScoreApiQuestion {
+  type: "score";
+  instructions: string;
+  criteria: string[];
+}
+
+export type DecisionsApiQuestion =
+  | NoulApiQuestion
+  | ChoiceApiQuestion
+  | ScoreApiQuestion;
+
+export interface DecisionsApiRequest {
+  model: string;
+  input: string;
+  questions: Record<string, DecisionsApiQuestion>;
+}
+
+export interface NoulApiAnswer {
+  type: "noul";
+  noul: number;
+  confidence: number;
+}
+
+export interface ChoiceApiAnswer {
+  type: "choice";
+  choice: string;
+  probabilities: Record<string, number>;
+  confidence: number;
+}
+
+export interface ScoreApiAnswer {
+  type: "score";
+  score: number;
+  probabilities?: number[] | Record<string, number>;
+  confidence: number;
+}
+
+export type DecisionsApiAnswer =
+  | NoulApiAnswer
+  | ChoiceApiAnswer
+  | ScoreApiAnswer;
+
+export interface DecisionsUsageMetadata {
+  promptTokenCount?: number;
+  totalTokenCount?: number;
+}
+
+export interface DecisionsApiResponse {
+  answers: Record<string, DecisionsApiAnswer>;
+  usageMetadata?: DecisionsUsageMetadata;
+}
+
+export interface HttpRequest {
+  url: string;
+  method: "POST";
+  headers: Record<string, string>;
+  body: string;
+}
+
+export interface HttpResponse {
+  status: number;
+  text: string;
+}
+
+export type HttpTransport = (request: HttpRequest) => Promise<HttpResponse>;
+
+// Evaluation output types
+export type FieldEvaluationStatus =
+  | "apply"
+  | "triage"
+  | "skip_existing"
+  | "risk_flagged"
+  | "missing_answer";
+
+export interface FieldEvaluation {
+  field: string;
+  type: FieldRule["type"];
+  status: FieldEvaluationStatus;
+  proposedValue?: unknown;
+  existingValue?: unknown;
+  probabilityOrConfidence: number;
+  thresholdUsed: number;
+  triageMessage?: string;
+  detail?: string;
+}
+
+export interface TagEvaluation {
+  tag: string;
+  probability: number;
+  thresholdUsed: number;
+  status: "add" | "already_present" | "below_threshold" | "missing_answer";
+}
+
+export interface EvaluationPlan {
+  rulesetId: string;
+  version: number;
+  bodyHash?: string;
+  stateStamp: string;
+  fieldEvaluations: FieldEvaluation[];
+  tagEvaluations: TagEvaluation[];
+  fieldPatches: Record<string, unknown>;
+  tagsToAdd: string[];
+  triageSuggestions: string[];
+  nextDecisionsState?: string[];
+  usageMetadata?: DecisionsUsageMetadata;
+}

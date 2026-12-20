@@ -1,0 +1,191 @@
+model: gemini-decision-2
+
+rulesets:
+  daily-notes:
+    glob: "Private/daily_notes/*.md"
+    version: 1
+    auto_apply_threshold: 0.85
+    fields:
+      primary_theme:
+        type: choice
+        write_mode: fill_if_empty
+        instructions: "Pick the main theme of this daily note."
+        criteria:
+          work: "Mostly job, engineering, or meetings"
+          health: "Mostly exercise, sleep, medical, or nutrition"
+          personal: "Family, errands, hobbies, or reflection"
+          learning: "Reading, courses, or research"
+      mood:
+        type: score
+        write_mode: fill_if_empty
+        instructions: "Rate overall mood from the tone and events."
+        criteria:
+          - "1 - Very low"
+          - "2 - Low"
+          - "3 - Neutral"
+          - "4 - Good"
+          - "5 - Great"
+      has_open_blockers:
+        type: noul
+        write_mode: update
+        instructions: "Does the note mention an unresolved blocker or stuck task?"
+
+  inbox-triage:
+    glob: "Inbox/*.md"
+    version: 1
+    track_body_hash: false
+    auto_apply_threshold: 0.90
+    fields:
+      target_area:
+        type: choice
+        write_mode: fill_if_empty
+        instructions: "Which PARA area does this note belong to?"
+        criteria:
+          Projects: "Tied to an active deliverable with a deadline or outcome"
+          Areas: "Ongoing responsibility (health, finances, career, home)"
+          Resources: "Reference material, articles, how-tos, or general interest"
+          Archive: "Completed, obsolete, or no longer relevant"
+      actionability:
+        type: score
+        write_mode: update
+        instructions: "How immediately actionable is this note?"
+        criteria:
+          - "0 - Pure reference, no action needed"
+          - "1 - Someday/maybe idea"
+          - "2 - Concrete next step needed this week"
+          - "3 - Urgent / time-sensitive"
+    tag_rules:
+      threshold: 0.80
+      write_mode: append_tags
+      candidates:
+        "#idea": "Proposes a new project, product, or experiment"
+        "#decision": "Records a choice made or options being weighed"
+        "#person": "Primarily about a specific person or relationship"
+        "#howto": "Step-by-step instructions, commands, or troubleshooting"
+        "#buy": "Something to purchase or compare before buying"
+
+  meetings:
+    glob: "Meetings/**/*.md"
+    version: 1
+    auto_apply_threshold: 0.85
+    fields:
+      meeting_type:
+        type: choice
+        write_mode: fill_if_empty
+        instructions: "Classify the type of meeting."
+        criteria:
+          one_on_one: "1:1 sync, coaching, or career check-in"
+          planning: "Roadmap, sprint planning, or scoping"
+          design_review: "Technical design, architecture, or critique"
+          incident: "Outage, bug triage, or postmortem"
+          external: "Vendor, customer, interview, or partner call"
+      has_my_action_items:
+        type: noul
+        write_mode: update
+        instructions: "Does the note assign a follow-up task to the note author?"
+      decisions_recorded:
+        type: noul
+        write_mode: update
+        instructions: "Were one or more explicit decisions agreed upon?"
+      has_unresolved_disagreement:
+        type: noul
+        write_mode: update
+        instructions: "Is there an open debate, risk, or escalation left unresolved?"
+      meeting_value:
+        type: score
+        write_mode: fill_if_empty
+        instructions: "Rate the information/decision density of the notes."
+        criteria:
+          - "1 - Minimal / status-only"
+          - "2 - Useful context"
+          - "3 - High-signal decisions or insights"
+
+  clippings:
+    glob: "Clippings/*.md"
+    version: 1
+    auto_apply_threshold: 0.85
+    fields:
+      source_kind:
+        type: choice
+        write_mode: fill_if_empty
+        instructions: "What kind of source is this clipping?"
+        criteria:
+          paper: "Academic paper, benchmark, or technical report"
+          essay: "Long-form opinion, strategy, or synthesis"
+          tutorial: "Hands-on guide, code walkthrough, or docs"
+          news: "Announcement, release notes, or short news item"
+          reference: "Tool listing, cheat sheet, or spec"
+      signal_score:
+        type: score
+        write_mode: fill_if_empty
+        instructions: "Rate depth and lasting reference value (vs ephemeral hype)."
+        criteria:
+          - "1 - Ephemeral / fluff"
+          - "2 - Mildly useful"
+          - "3 - Solid reference worth keeping"
+          - "4 - Seminal / must revisit"
+      worth_llm_summary:
+        type: noul
+        write_mode: fill_if_empty
+        instructions: "Is this long and dense enough to benefit from an AI executive summary?"
+      has_code_or_commands:
+        type: noul
+        write_mode: update
+        instructions: "Does it contain concrete code snippets, configs, or CLI commands?"
+
+  vault-gardening:
+    glob: "Notes/**/*.md"
+    version: 1
+    auto_apply_threshold: 0.80
+    fields:
+      maturity:
+        type: score
+        write_mode: update
+        instructions: "Assess how developed and standalone this note is."
+        criteria:
+          - "0 - Stub or raw bullet dump"
+          - "1 - Literature/capture note (mostly external quotes or links)"
+          - "2 - Working draft in the author's own words"
+          - "3 - Evergreen: clear thesis, well-structured, self-contained"
+      candidate_to_split:
+        type: noul
+        write_mode: update
+        instructions: "Does this note mix 2+ distinct topics that should be refactored into separate notes?"
+      needs_citations:
+        type: noul
+        write_mode: update
+        instructions: "Does it make factual claims or quotes without linking sources?"
+      time_sensitive_stale:
+        type: noul
+        write_mode: update
+        instructions: "Does it rely on dated facts, versions, or plans that likely go stale?"
+
+  publish-guard:
+    glob: "Public/**/*.md"
+    version: 1
+    fields:
+      contains_pii:
+        type: noul
+        flag_above: 0.15
+        write_mode: update
+        instructions: "Contains personal addresses, phone numbers, emails, or financial/medical details?"
+      mentions_private_names:
+        type: noul
+        flag_above: 0.20
+        write_mode: update
+        instructions: "Names private individuals (colleagues, friends, family) in non-public context?"
+      work_confidential:
+        type: noul
+        flag_above: 0.15
+        write_mode: update
+        instructions: "Contains internal employer metrics, unreleased plans, or proprietary details?"
+      contains_secrets:
+        type: noul
+        flag_above: 0.10
+        write_mode: update
+        instructions: "Looks like an API key, token, password, or private URL?"
+      has_broken_private_context:
+        type: noul
+        flag_above: 0.70
+        write_mode: update
+        instructions: "Relies on unexplained private wikilinks or TODOs that would confuse outside readers?"

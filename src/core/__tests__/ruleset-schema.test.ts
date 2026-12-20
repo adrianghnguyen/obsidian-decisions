@@ -1,0 +1,113 @@
+import { describe, expect, it } from "vitest";
+import { parseRulesetYaml } from "../ruleset-schema";
+
+describe("parseRulesetYaml", () => {
+  it("parses a valid multi-ruleset configuration", () => {
+    const yaml = `
+model: gemini-decision-2
+rulesets:
+  daily-notes:
+    glob: "Daily Notes/*.md"
+    version: 2
+    auto_apply_threshold: 0.85
+    fields:
+      primary_theme:
+        type: choice
+        write_mode: fill_if_empty
+        instructions: "Pick the main theme."
+        criteria:
+          work: "Mostly work"
+          personal: "Mostly personal"
+      mood:
+        type: score
+        write_mode: fill_if_empty
+        instructions: "Rate mood."
+        criteria:
+          - "1 - Low"
+          - "2 - Neutral"
+          - "3 - High"
+      has_blocker:
+        type: noul
+        write_mode: update
+        instructions: "Mentions a blocker?"
+  inbox:
+    glob: "Inbox/*.md"
+    version: 1
+    track_body_hash: false
+    tag_rules:
+      threshold: 0.8
+      write_mode: append_tags
+      candidates:
+        "#idea": "Proposes something new"
+`;
+    const result = parseRulesetYaml(yaml);
+    expect(result.errors).toEqual([]);
+    expect(result.config?.model).toBe("gemini-decision-2");
+    expect(Object.keys(result.config?.rulesets ?? {})).toEqual(["daily-notes", "inbox"]);
+    expect(result.config?.rulesets.inbox.track_body_hash).toBe(false);
+  });
+
+  it("rejects choice with fewer than 2 options", () => {
+    const yaml = `
+rulesets:
+  test:
+    glob: "*.md"
+    version: 1
+    fields:
+      kind:
+        type: choice
+        instructions: "Pick one."
+        criteria:
+          only_one: "Only option"
+`;
+    const result = parseRulesetYaml(yaml);
+    expect(result.config).toBeNull();
+    expect(result.errors.some((e) => e.includes("at least 2 options"))).toBe(true);
+  });
+
+  it("rejects score with fewer than 2 levels", () => {
+    const yaml = `
+rulesets:
+  test:
+    glob: "*.md"
+    version: 1
+    fields:
+      rating:
+        type: score
+        instructions: "Rate it."
+        criteria:
+          - "1 - Only level"
+`;
+    const result = parseRulesetYaml(yaml);
+    expect(result.config).toBeNull();
+    expect(result.errors.some((e) => e.includes("at least 2 rubric levels"))).toBe(true);
+  });
+
+  it("rejects out-of-range thresholds, invalid write_mode, and missing glob/version", () => {
+    const yaml = `
+rulesets:
+  bad:
+    version: 0
+    auto_apply_threshold: 1.5
+    fields:
+      flag:
+        type: noul
+        instructions: "Check"
+        flag_above: -0.1
+        write_mode: overwrite
+`;
+    const result = parseRulesetYaml(yaml);
+    expect(result.config).toBeNull();
+    expect(result.errors.some((e) => e.includes("bad.glob"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("bad.version"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("auto_apply_threshold"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("flag_above"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("write_mode"))).toBe(true);
+  });
+
+  it("reports YAML syntax errors cleanly", () => {
+    const result = parseRulesetYaml("rulesets: [unclosed");
+    expect(result.config).toBeNull();
+    expect(result.errors[0]).toContain("YAML parse error");
+  });
+});

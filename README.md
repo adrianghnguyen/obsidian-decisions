@@ -1,0 +1,92 @@
+# Obsidian Decisions
+
+> [!NOTE]
+> **AI-Generated Project:** The initial codebase, architecture, tests, and documentation for this plugin were generated with AI assistance. Review the code and test your `decisions.yaml` rulesets in a sandbox vault (and with dry-run preview) before running automated writes against important notes.
+
+Classify and enrich Obsidian notes using a vault-local `decisions.yaml` ruleset and Google's **Gemini Decisions API** (`gemini-decision-2` / `gemini-decision-1`).
+
+Zero output tokens, calibrated probabilities, controlled tags, confidence-gated triage, and multi-device deduplication built directly into note frontmatter.
+
+## Quickstart
+
+1. Install the plugin build artifacts (`main.js`, `manifest.json`, `styles.css`) into `<vault>/.obsidian/plugins/obsidian-decisions/`.
+2. Enable **Decisions** in Obsidian → Settings → Community plugins.
+3. Add your Google AI Studio API key in **Settings → General → Keychain** (default secret ID: `gemini-api-key`), then select it in **Settings → Decisions**.
+4. Click **Create example** in Settings to write a starter `decisions.yaml` in your vault root (based on [`decisions.example.yaml`](./decisions.example.yaml)), or point **Ruleset file path** to your own file.
+5. Open a note matching one of your ruleset globs and run **Decisions: Classify active note (dry-run preview)**.
+
+## `decisions.yaml` Schema
+
+```yaml
+model: gemini-decision-2
+
+rulesets:
+  daily-notes:
+    glob: "Private/daily_notes/*.md"
+    version: 1
+    auto_apply_threshold: 0.85
+    fields:
+      primary_theme:
+        type: choice
+        write_mode: fill_if_empty   # or: update
+        instructions: "Pick the main theme of this daily note."
+        criteria:
+          work: "Mostly job, engineering, or meetings"
+          health: "Mostly exercise, sleep, medical, or nutrition"
+          personal: "Family, errands, hobbies, or reflection"
+          learning: "Reading, courses, or research"
+      mood:
+        type: score
+        write_mode: fill_if_empty
+        instructions: "Rate overall mood from the tone and events."
+        criteria:
+          - "1 - Very low"
+          - "2 - Low"
+          - "3 - Neutral"
+          - "4 - Good"
+          - "5 - Great"
+      has_open_blockers:
+        type: noul
+        write_mode: update
+        instructions: "Does the note mention an unresolved blocker or stuck task?"
+```
+
+### Question Types
+- **`noul`**: Yes/no probability. Use `threshold` for standard confidence gating, or `flag_above` (e.g., `0.15`) for asymmetric risk checks like PII/secrets.
+- **`choice`**: Single-select over 2–255 named criteria options.
+- **`score`**: Ordered rubric over 2–255 levels. If the winning level label starts with an integer (e.g., `"1 - Very low"`), that integer is written; otherwise the 0-based index is written.
+- **`tag_rules`**: Controlled multi-label tagging where each candidate tag is evaluated as a batched `noul` question and appended to frontmatter `tags` only if its probability meets `threshold`.
+
+## Multi-Device State (`decisions_state`)
+
+Processed rulesets are stamped directly in each note's frontmatter as a flat list of strings (friendly with Obsidian's Properties UI):
+
+```yaml
+decisions_state:
+  - daily-notes@v1:a4f9c12b
+  - inbox-triage@v1
+```
+
+- The 8-character hash covers the **Markdown body only** (frontmatter stripped), so updating YAML never causes re-classification loops.
+- Set `track_body_hash: false` on run-once workflows (e.g., `inbox-triage`).
+- Bumping a ruleset's `version` invalidates old stamps and enables clean incremental backfills.
+- Add `decisions_skip: true` to any note's YAML to opt it out completely.
+- Background **Auto-run on edit** is stored **per-device** in `localStorage` (off by default) so secondary/mobile devices don't race your primary desktop.
+
+## Commands
+
+- **Classify active note (dry-run preview)** — Inspect calibrated probabilities and proposed patches before writing.
+- **Classify active note (apply now)** — Evaluate and apply matching rulesets immediately.
+- **Force re-classify active note (preview)** — Ignore `decisions_state` stamps and preview a fresh evaluation.
+- **Run incremental catch-up across vault** — Process all vault notes missing an up-to-date stamp (respecting edit cooldown).
+
+## Development
+
+```bash
+npm install
+npm run typecheck
+npm test
+npm run build
+```
+
+See [AGENTS.md](./AGENTS.md) for architecture and sandbox testing notes.
