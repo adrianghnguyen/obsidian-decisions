@@ -1,8 +1,12 @@
 import { parse as parseYaml } from "yaml";
+import { parseCalendarDateUtc } from "./filter";
 import type {
   ChoiceFieldRule,
   DecisionsConfig,
   FieldRule,
+  FilterClause,
+  FilterOperatorCondition,
+  FilterScalar,
   NoulFieldRule,
   RulesetConfig,
   ScoreFieldRule,
@@ -20,6 +24,197 @@ function isProbability(value: unknown): value is number {
 
 function isWriteMode(value: unknown): value is WriteMode {
   return value === "fill_if_empty" || value === "update";
+}
+
+const ALLOWED_FILTER_OPERATORS = new Set<keyof FilterOperatorCondition>([
+  "eq",
+  "not_eq",
+  "in",
+  "not_in",
+  "contains",
+  "contains_any",
+  "not_contains",
+  "not_contains_any",
+  "exists",
+  "before",
+  "on_or_before",
+  "after",
+  "on_or_after",
+  "lt",
+  "lte",
+  "gt",
+  "gte",
+]);
+
+function isFilterScalar(value: unknown): value is FilterScalar {
+  return (
+    typeof value === "string" ||
+    (typeof value === "number" && Number.isFinite(value)) ||
+    typeof value === "boolean"
+  );
+}
+
+function validateExcludeGlobs(
+  raw: unknown,
+  path: string,
+  errors: string[]
+): string[] | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(raw)) {
+    errors.push(`${path} must be an array of non-empty glob strings.`);
+    return undefined;
+  }
+  const result: string[] = [];
+  raw.forEach((entry, idx) => {
+    if (typeof entry !== "string" || !entry.trim()) {
+      errors.push(`${path}[${idx}] must be a non-empty string.`);
+    } else {
+      result.push(entry.trim());
+    }
+  });
+  return result.length > 0 ? result : undefined;
+}
+
+function validateFilterClause(
+  raw: unknown,
+  path: string,
+  errors: string[]
+): FilterClause | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!isRecord(raw)) {
+    errors.push(`${path} must be a mapping of field name -> operator object.`);
+    return undefined;
+  }
+
+  const clause: FilterClause = {};
+  for (const [field, rawCond] of Object.entries(raw)) {
+    if (!field.trim()) {
+      errors.push(`${path} contains an empty field name.`);
+      continue;
+    }
+    const fieldPath = `${path}.${field}`;
+    if (!isRecord(rawCond) || Object.keys(rawCond).length === 0) {
+      errors.push(`${fieldPath} must be a non-empty operator object.`);
+      continue;
+    }
+
+    const cond: FilterOperatorCondition = {};
+    for (const [op, val] of Object.entries(rawCond)) {
+      const opPath = `${fieldPath}.${op}`;
+      if (!ALLOWED_FILTER_OPERATORS.has(op as keyof FilterOperatorCondition)) {
+        errors.push(`${opPath} uses unknown filter operator "${op}".`);
+        continue;
+      }
+
+      switch (op) {
+        case "eq":
+        case "not_eq":
+          if (!isFilterScalar(val)) {
+            errors.push(`${opPath} must be a string, number, or boolean.`);
+          } else {
+            cond[op] = val;
+          }
+          break;
+        case "in":
+        case "not_in":
+          if (!Array.isArray(val) || val.length === 0) {
+            errors.push(`${opPath} must be a non-empty array of scalars.`);
+          } else if (!val.every(isFilterScalar)) {
+            errors.push(`${opPath} entries must be strings, numbers, or booleans.`);
+          } else {
+            cond[op] = val;
+          }
+          break;
+        case "contains":
+        case "not_contains":
+          if (typeof val !== "string" || !val.trim()) {
+            errors.push(`${opPath} must be a non-empty string.`);
+          } else {
+            cond[op] = val.trim();
+          }
+          break;
+        case "contains_any":
+        case "not_contains_any":
+          if (!Array.isArray(val) || val.length === 0) {
+            errors.push(`${opPath} must be a non-empty array of non-empty strings.`);
+          } else if (!val.every((item) => typeof item === "string" && item.trim().length > 0)) {
+            errors.push(`${opPath} entries must be non-empty strings.`);
+          } else {
+            cond[op] = val.map((item) => (item as string).trim());
+          }
+          break;
+        case "exists":
+          if (typeof val !== "boolean") {
+            errors.push(`${opPath} must be a boolean.`);
+          } else {
+            cond.exists = val;
+          }
+          break;
+        case "before":
+        case "on_or_before":
+        case "after":
+        case "on_or_after": {
+          const parsedDate = parseCalendarDateUtc(val);
+          if (parsedDate === null) {
+            errors.push(
+              `${opPath} must be a valid YYYY-MM-DD or ISO date (got "${String(val)}").`
+            );
+          } else {
+            cond[op] =
+              val instanceof Date
+                ? val.toISOString().slice(0, 10)
+                : (val as string).trim();
+          }
+          break;
+        }
+        case "lt":
+        case "lte":
+        case "gt":
+        case "gte":
+          if (typeof val !== "number" || !Number.isFinite(val)) {
+            errors.push(`${opPath} must be a finite number.`);
+          } else {
+            cond[op] = val;
+          }
+          break;
+      }
+    }
+
+    // Check contradictory date ranges
+    const afterMs = cond.after !== undefined ? parseCalendarDateUtc(cond.after) : null;
+    const onOrAfterMs =
+      cond.on_or_after !== undefined ? parseCalendarDateUtc(cond.on_or_after) : null;
+    const beforeMs = cond.before !== undefined ? parseCalendarDateUtc(cond.before) : null;
+    const onOrBeforeMs =
+      cond.on_or_before !== undefined ? parseCalendarDateUtc(cond.on_or_before) : null;
+
+    if (
+      (afterMs !== null && beforeMs !== null && afterMs >= beforeMs) ||
+      (afterMs !== null && onOrBeforeMs !== null && afterMs > onOrBeforeMs) ||
+      (onOrAfterMs !== null && beforeMs !== null && onOrAfterMs >= beforeMs) ||
+      (onOrAfterMs !== null && onOrBeforeMs !== null && onOrAfterMs > onOrBeforeMs)
+    ) {
+      errors.push(`${fieldPath} has a contradictory date range.`);
+    }
+
+    // Check contradictory numeric ranges
+    if (
+      (cond.gt !== undefined && cond.lt !== undefined && cond.gt >= cond.lt) ||
+      (cond.gt !== undefined && cond.lte !== undefined && cond.gt > cond.lte) ||
+      (cond.gte !== undefined && cond.lt !== undefined && cond.gte >= cond.lt) ||
+      (cond.gte !== undefined && cond.lte !== undefined && cond.gte > cond.lte)
+    ) {
+      errors.push(`${fieldPath} has a contradictory numeric range.`);
+    }
+
+    clause[field] = cond;
+  }
+
+  return Object.keys(clause).length > 0 ? clause : undefined;
 }
 
 function validateTagRules(
@@ -242,6 +437,14 @@ function validateParsedDocument(
     }
   }
 
+  const globalExclude = validateExcludeGlobs(raw.exclude, "exclude", errors);
+  const globalWhere = validateFilterClause(raw.where, "where", errors);
+  const globalExcludeWhere = validateFilterClause(
+    raw.exclude_where,
+    "exclude_where",
+    errors
+  );
+
   if (!isRecord(raw.rulesets) || Object.keys(raw.rulesets).length === 0) {
     errors.push("rulesets must be a non-empty mapping of ruleset id -> configuration.");
     return null;
@@ -314,8 +517,19 @@ function validateParsedDocument(
       errors.push(`${base} must define at least one field or tag_rules.`);
     }
 
+    const exclude = validateExcludeGlobs(rawRuleset.exclude, `${base}.exclude`, errors);
+    const where = validateFilterClause(rawRuleset.where, `${base}.where`, errors);
+    const excludeWhere = validateFilterClause(
+      rawRuleset.exclude_where,
+      `${base}.exclude_where`,
+      errors
+    );
+
     rulesets[rulesetId] = {
       glob: typeof rawRuleset.glob === "string" ? rawRuleset.glob.trim() : "",
+      exclude,
+      where,
+      exclude_where: excludeWhere,
       version: typeof rawRuleset.version === "number" ? rawRuleset.version : 1,
       track_body_hash: trackBodyHash,
       auto_apply_threshold: autoApplyThreshold,
@@ -328,7 +542,13 @@ function validateParsedDocument(
     return null;
   }
 
-  return { model, rulesets };
+  return {
+    model,
+    exclude: globalExclude,
+    where: globalWhere,
+    exclude_where: globalExcludeWhere,
+    rulesets,
+  };
 }
 
 export function parseRulesetYaml(yamlText: string): {
@@ -389,9 +609,45 @@ export function parseRulesetDocument(
 
   const errors: string[] = [];
   let model: unknown = undefined;
+  let globalExclude: unknown = undefined;
+  let globalWhere: unknown = undefined;
+  let globalExcludeWhere: unknown = undefined;
   const combinedRulesets: Record<string, unknown> = {};
 
-  // 1. Optional frontmatter (`model` and/or `rulesets`)
+  function applyGlobalConfig(
+    source: Record<string, unknown>,
+    label: string
+  ): void {
+    if (source.exclude !== undefined) {
+      if (globalExclude === undefined) {
+        globalExclude = source.exclude;
+      } else if (Array.isArray(globalExclude) && Array.isArray(source.exclude)) {
+        globalExclude = [...globalExclude, ...source.exclude];
+      } else {
+        errors.push(`${label} defines duplicate global \`exclude\` that cannot be merged.`);
+      }
+    }
+    if (source.where !== undefined) {
+      if (globalWhere !== undefined) {
+        errors.push(
+          `${label} defines duplicate global \`where\`. Define global \`where\` in one place only (frontmatter or a single block).`
+        );
+      } else {
+        globalWhere = source.where;
+      }
+    }
+    if (source.exclude_where !== undefined) {
+      if (globalExcludeWhere !== undefined) {
+        errors.push(
+          `${label} defines duplicate global \`exclude_where\`. Define global \`exclude_where\` in one place only (frontmatter or a single block).`
+        );
+      } else {
+        globalExcludeWhere = source.exclude_where;
+      }
+    }
+  }
+
+  // 1. Optional frontmatter (`model`, `exclude`, `where`, `exclude_where`, and/or `rulesets`)
   const fmMatch = content.match(FRONTMATTER_RE);
   if (fmMatch) {
     try {
@@ -400,6 +656,7 @@ export function parseRulesetDocument(
         if (fmRaw.model !== undefined) {
           model = fmRaw.model;
         }
+        applyGlobalConfig(fmRaw, "Frontmatter");
         if (fmRaw.rulesets !== undefined) {
           if (isRecord(fmRaw.rulesets)) {
             mergeRulesets(combinedRulesets, fmRaw.rulesets, errors);
@@ -447,6 +704,7 @@ export function parseRulesetDocument(
     if (blockRaw.model !== undefined) {
       model = blockRaw.model;
     }
+    applyGlobalConfig(blockRaw, `Code block #${blockIndex}`);
 
     if (blockRaw.rulesets !== undefined) {
       if (isRecord(blockRaw.rulesets)) {
@@ -457,7 +715,12 @@ export function parseRulesetDocument(
     } else {
       const shorthand: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(blockRaw)) {
-        if (key === "model") {
+        if (
+          key === "model" ||
+          key === "exclude" ||
+          key === "where" ||
+          key === "exclude_where"
+        ) {
           continue;
         }
         shorthand[key] = value;
@@ -477,6 +740,9 @@ export function parseRulesetDocument(
 
   const assembled: Record<string, unknown> = {
     ...(model !== undefined ? { model } : {}),
+    ...(globalExclude !== undefined ? { exclude: globalExclude } : {}),
+    ...(globalWhere !== undefined ? { where: globalWhere } : {}),
+    ...(globalExcludeWhere !== undefined ? { exclude_where: globalExcludeWhere } : {}),
     rulesets: combinedRulesets,
   };
 

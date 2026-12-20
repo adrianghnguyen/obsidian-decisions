@@ -227,4 +227,172 @@ rulesets:
     expect(result.errors).toEqual([]);
     expect(Object.keys(result.config?.rulesets ?? {})).toEqual(["notes"]);
   });
+
+  it("parses global and per-ruleset exclude, where, and exclude_where in Markdown frontmatter", () => {
+    const md = `---
+model: gemini-decision-2
+exclude:
+  - "Storage/**"
+where:
+  file-created:
+    on_or_after: "2026-01-01"
+exclude_where:
+  tags:
+    contains_any:
+      - "admin/private"
+---
+
+\`\`\`yaml
+notes-backfill:
+  glob: "Notes/**/*.md"
+  version: 1
+  exclude:
+    - "Notes/Books/**"
+  where:
+    categories:
+      not_contains: "Books"
+    mood:
+      gte: 1
+      lte: 5
+  exclude_where:
+    status:
+      in: ["dropped", "done"]
+  fields:
+    stale:
+      type: noul
+      instructions: "Is this note stale?"
+\`\`\`
+`;
+    const result = parseRulesetDocument(md, "decision-plugin.md");
+    expect(result.errors).toEqual([]);
+    expect(result.config?.exclude).toEqual(["Storage/**"]);
+    expect(result.config?.where?.["file-created"]).toEqual({ on_or_after: "2026-01-01" });
+    expect(result.config?.exclude_where?.tags).toEqual({
+      contains_any: ["admin/private"],
+    });
+    expect(result.config?.rulesets["notes-backfill"].exclude).toEqual(["Notes/Books/**"]);
+    expect(result.config?.rulesets["notes-backfill"].where?.categories).toEqual({
+      not_contains: "Books",
+    });
+  });
+
+  it("rejects unknown operators, invalid dates, non-boolean exists, empty lists, bad exclude, and wrong operand types", () => {
+    const yaml = `
+exclude: "Storage/**"
+rulesets:
+  bad-filters:
+    glob: "Notes/*.md"
+    version: 1
+    exclude: [""]
+    where:
+      file-created:
+        since: "2026-01-01"
+        after: "2026-13-01"
+      reviewed:
+        exists: "yes"
+      status:
+        in: []
+        eq: ["a"]
+      "":
+        eq: "x"
+      range_err:
+        after: "2026-12-01"
+        before: "2026-01-01"
+      num_err:
+        gt: 10
+        lt: 2
+    exclude_where: "invalid"
+    fields:
+      a:
+        type: noul
+        instructions: "Test?"
+`;
+    const result = parseRulesetYaml(yaml);
+    expect(result.config).toBeNull();
+    expect(result.errors.some((e) => e.includes("exclude must be an array"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("non-empty string"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("since"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("2026-13-01"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("exists"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("non-empty array"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("eq"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("empty field"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("contradictory"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("exclude_where"))).toBe(true);
+  });
+
+  it("rejects non-object where clauses and contradictory numeric ranges", () => {
+    const yaml = `
+rulesets:
+  bad:
+    glob: "Notes/*.md"
+    version: 1
+    where:
+      mood: "happy"
+    fields:
+      a:
+        type: noul
+        instructions: "Test?"
+`;
+    const result = parseRulesetYaml(yaml);
+    expect(result.config).toBeNull();
+    expect(result.errors.some((e) => e.includes("operator object"))).toBe(true);
+  });
+
+  it("unions global exclude across frontmatter and code blocks instead of silently overwriting", () => {
+    const md = `---
+exclude:
+  - "Storage/**"
+---
+
+\`\`\`yaml
+exclude:
+  - "Private/**"
+notes:
+  glob: "**/*.md"
+  version: 1
+  fields:
+    a:
+      type: noul
+      instructions: "Test?"
+\`\`\`
+`;
+    const result = parseRulesetDocument(md, "decision-plugin.md");
+    expect(result.errors).toEqual([]);
+    expect(result.config?.exclude).toEqual(["Storage/**", "Private/**"]);
+  });
+
+  it("rejects duplicate global where or exclude_where across frontmatter and code blocks", () => {
+    const md = `---
+where:
+  file-created:
+    on_or_after: "2026-01-01"
+exclude_where:
+  tags:
+    contains: "private"
+---
+
+\`\`\`yaml
+where:
+  status:
+    eq: "todo"
+exclude_where:
+  status:
+    eq: "dropped"
+notes:
+  glob: "**/*.md"
+  version: 1
+  fields:
+    a:
+      type: noul
+      instructions: "Test?"
+\`\`\`
+`;
+    const result = parseRulesetDocument(md, "decision-plugin.md");
+    expect(result.config).toBeNull();
+    expect(result.errors.some((e) => e.includes("duplicate global `where`"))).toBe(true);
+    expect(result.errors.some((e) => e.includes("duplicate global `exclude_where`"))).toBe(
+      true
+    );
+  });
 });

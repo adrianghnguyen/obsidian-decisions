@@ -163,6 +163,8 @@ export default class DecisionsPlugin extends Plugin {
         new Notice("No ruleset matched this note.");
       } else if (result.skippedReason === "decisions_skip") {
         new Notice("Skipped: note has decisions_skip: true.");
+      } else if (result.skippedReason === "filtered_out") {
+        new Notice("Skipped by ruleset exclusion/filter rules.");
       } else if (result.skippedReason === "up_to_date") {
         new Notice("Already up to date for all matching rulesets.");
       } else {
@@ -230,7 +232,7 @@ export default class DecisionsPlugin extends Plugin {
             this.setStatus("Decisions: idle");
             if (result.items.length === 0 && result.errors.length === 0) {
               new Notice(
-                `Decisions catch-up: nothing pending (${result.skippedUpToDate} up to date, ${result.skippedCooldown} cooling down).`
+                `Decisions catch-up: nothing pending (${result.skippedUpToDate} up to date, ${result.skippedFiltered} filtered, ${result.skippedCooldown} cooling down).`
               );
               return;
             }
@@ -255,6 +257,7 @@ export default class DecisionsPlugin extends Plugin {
       const msg =
         `Decisions catch-up: ${summary.processed} updated, ` +
         `${summary.skippedUpToDate} up to date, ` +
+        `${summary.skippedFiltered} filtered, ` +
         `${summary.skippedCooldown} cooling down, ` +
         `${summary.errors.length} errors.`;
       new Notice(msg, 6000);

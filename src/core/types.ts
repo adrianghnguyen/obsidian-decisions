@@ -38,8 +38,35 @@ export interface TagRulesConfig {
   candidates: Record<string, string>;
 }
 
+export type FilterScalar = string | number | boolean;
+
+export interface FilterOperatorCondition {
+  eq?: FilterScalar;
+  not_eq?: FilterScalar;
+  in?: FilterScalar[];
+  not_in?: FilterScalar[];
+  contains?: string;
+  contains_any?: string[];
+  not_contains?: string;
+  not_contains_any?: string[];
+  exists?: boolean;
+  before?: string;
+  on_or_before?: string;
+  after?: string;
+  on_or_after?: string;
+  lt?: number;
+  lte?: number;
+  gt?: number;
+  gte?: number;
+}
+
+export type FilterClause = Record<string, FilterOperatorCondition>;
+
 export interface RulesetConfig {
   glob: string;
+  exclude?: string[];
+  where?: FilterClause;
+  exclude_where?: FilterClause;
   version: number;
   track_body_hash?: boolean;
   auto_apply_threshold?: number;
@@ -49,6 +76,9 @@ export interface RulesetConfig {
 
 export interface DecisionsConfig {
   model?: string;
+  exclude?: string[];
+  where?: FilterClause;
+  exclude_where?: FilterClause;
   rulesets: Record<string, RulesetConfig>;
 }
 

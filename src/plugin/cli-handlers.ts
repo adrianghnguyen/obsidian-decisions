@@ -159,13 +159,14 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
       }
 
       const force = parseBoolArg(args.force);
+      const ignoreFilters = parseBoolArg(args["ignore-filters"]);
       const format =
         typeof args.format === "string" ? args.format.trim().toLowerCase() : "text";
       const frontmatterSnapshot: Record<string, unknown> = {
         ...(plugin.app.metadataCache.getFileCache(abstract)?.frontmatter ?? {}),
       };
 
-      const result = await plugin.runner.evaluateFile(abstract, { force });
+      const result = await plugin.runner.evaluateFile(abstract, { force, ignoreFilters });
       const diffLines = buildFrontmatterDiff(frontmatterSnapshot, result.plans);
 
       if (format === "json") {
@@ -175,6 +176,7 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
             skippedReason: result.skippedReason ?? null,
             matchedRulesets: result.matchedRulesets,
             upToDateRulesets: result.upToDateRulesets,
+            filteredRulesets: result.filteredRulesets,
             plans: result.plans,
             diff: diffLines,
           },
@@ -190,6 +192,13 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
       }
       if (result.skippedReason === "decisions_skip") {
         lines.push("Skipped: note has decisions_skip: true (pass force=true to override).");
+        return lines.join("\n");
+      }
+      if (result.skippedReason === "filtered_out") {
+        lines.push("Skipped by ruleset exclusion/filter rules:");
+        for (const info of result.filteredRulesets) {
+          lines.push(`  - ${info.rulesetId}: ${info.detail}`);
+        }
         return lines.join("\n");
       }
       if (result.skippedReason === "up_to_date") {

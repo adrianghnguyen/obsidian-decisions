@@ -60,6 +60,14 @@ export class DecisionsPreviewModal extends Modal {
       contentEl.createEl("p", {
         text: "This note is opted out via `decisions_skip: true`. Use the Force re-classify command to preview anyway.",
       });
+    } else if (this.result.skippedReason === "filtered_out") {
+      contentEl.createEl("p", {
+        text: "Skipped by ruleset exclusion/filter rules:",
+      });
+      const ul = contentEl.createEl("ul");
+      for (const item of this.result.filteredRulesets) {
+        ul.createEl("li", { text: `${item.rulesetId}: ${item.detail}` });
+      }
     } else if (this.result.upToDateRulesets.length > 0) {
       contentEl.createDiv({
         cls: "decisions-preview-meta",

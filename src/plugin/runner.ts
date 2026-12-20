@@ -1,6 +1,7 @@
 import { TFile, type App } from "obsidian";
 import { DecisionsClient } from "../core/decisions-client";
 import { buildQuestionsForRuleset, evaluateRulesetResponse } from "../core/evaluator";
+import { evaluateRulesetEligibility, type FilterSkipReason } from "../core/filter";
 import { matchGlob } from "../core/glob";
 import { parseRulesetDocument } from "../core/ruleset-schema";
 import {
@@ -20,12 +21,19 @@ export interface LoadConfigResult {
   exists: boolean;
 }
 
+export interface FilteredRulesetInfo {
+  rulesetId: string;
+  reason: FilterSkipReason;
+  detail: string;
+}
+
 export interface FileEvaluationResult {
   file: TFile;
   plans: EvaluationPlan[];
   matchedRulesets: string[];
   upToDateRulesets: string[];
-  skippedReason?: "no_match" | "decisions_skip" | "up_to_date";
+  filteredRulesets: FilteredRulesetInfo[];
+  skippedReason?: "no_match" | "decisions_skip" | "filtered_out" | "up_to_date";
 }
 
 export interface CatchUpSummary {
@@ -34,6 +42,7 @@ export interface CatchUpSummary {
   skippedUpToDate: number;
   skippedCooldown: number;
   skippedOptOut: number;
+  skippedFiltered: number;
   errors: Array<{ path: string; message: string }>;
 }
 
@@ -64,6 +73,7 @@ export interface BulkDryRunResult {
   skippedUpToDate: number;
   skippedCooldown: number;
   skippedOptOut: number;
+  skippedFiltered: number;
   cancelled: boolean;
   errors: Array<{ path: string; message: string }>;
 }
@@ -122,6 +132,7 @@ export class DecisionsRunner {
     file: TFile,
     options?: {
       force?: boolean;
+      ignoreFilters?: boolean;
       onlyField?: string;
       rulesetId?: string;
       config?: DecisionsConfig;
@@ -147,6 +158,7 @@ export class DecisionsRunner {
         plans: [],
         matchedRulesets: [],
         upToDateRulesets: [],
+        filteredRulesets: [],
         skippedReason: "no_match",
       };
     }
@@ -162,7 +174,44 @@ export class DecisionsRunner {
         plans: [],
         matchedRulesets,
         upToDateRulesets: [],
+        filteredRulesets: [],
         skippedReason: "decisions_skip",
+      };
+    }
+
+    const filteredRulesets: FilteredRulesetInfo[] = [];
+    const eligibleMatched: Array<[string, RulesetConfig]> = [];
+    const rulesetPath = this.getSettings().rulesetPath;
+
+    for (const [id, ruleset] of matched) {
+      if (!options?.ignoreFilters) {
+        const eligibility = evaluateRulesetEligibility({
+          filePath: file.path,
+          frontmatter,
+          ruleset,
+          globalConfig: config,
+          ignoredPath: rulesetPath,
+        });
+        if (!eligibility.eligible) {
+          filteredRulesets.push({
+            rulesetId: id,
+            reason: eligibility.reason,
+            detail: eligibility.detail,
+          });
+          continue;
+        }
+      }
+      eligibleMatched.push([id, ruleset]);
+    }
+
+    if (eligibleMatched.length === 0) {
+      return {
+        file,
+        plans: [],
+        matchedRulesets,
+        upToDateRulesets: [],
+        filteredRulesets,
+        skippedReason: "filtered_out",
       };
     }
 
@@ -173,7 +222,7 @@ export class DecisionsRunner {
     const upToDateRulesets: string[] = [];
     const pending: Array<[string, RulesetConfig]> = [];
 
-    for (const [id, ruleset] of matched) {
+    for (const [id, ruleset] of eligibleMatched) {
       const hashForStamp = ruleset.track_body_hash === false ? undefined : bodyHash;
       if (
         !options?.force &&
@@ -192,6 +241,7 @@ export class DecisionsRunner {
         plans: [],
         matchedRulesets,
         upToDateRulesets,
+        filteredRulesets,
         skippedReason: "up_to_date",
       };
     }
@@ -243,6 +293,7 @@ export class DecisionsRunner {
       plans,
       matchedRulesets,
       upToDateRulesets,
+      filteredRulesets,
     };
   }
 
@@ -275,6 +326,7 @@ export class DecisionsRunner {
       skippedUpToDate: 0,
       skippedCooldown: 0,
       skippedOptOut: 0,
+      skippedFiltered: 0,
       errors: [],
     };
 
@@ -294,6 +346,10 @@ export class DecisionsRunner {
         });
         if (result.skippedReason === "decisions_skip") {
           summary.skippedOptOut += 1;
+          continue;
+        }
+        if (result.skippedReason === "filtered_out") {
+          summary.skippedFiltered += 1;
           continue;
         }
         if (result.skippedReason === "up_to_date" || result.plans.length === 0) {
@@ -360,6 +416,7 @@ export class DecisionsRunner {
       skippedUpToDate: 0,
       skippedCooldown: 0,
       skippedOptOut: 0,
+      skippedFiltered: 0,
       cancelled: false,
       errors: [],
     };
@@ -401,10 +458,26 @@ export class DecisionsRunner {
         continue;
       }
 
+      // Check path/frontmatter filters synchronously before reading body or consuming cap
+      const rulesetPath = this.getSettings().rulesetPath;
+      const eligibleMatched = matched.filter(([, ruleset]) =>
+        evaluateRulesetEligibility({
+          filePath: file.path,
+          frontmatter: frontmatterSnapshot,
+          ruleset,
+          globalConfig: config,
+          ignoredPath: rulesetPath,
+        }).eligible
+      );
+      if (eligibleMatched.length === 0) {
+        result.skippedFiltered += 1;
+        continue;
+      }
+
       // Check stamps locally before hitting the API or consuming the batch cap
       const content = await this.app.vault.cachedRead(file);
       const bodyHash = await hashBody(content);
-      const hasPending = matched.some(([id, ruleset]) => {
+      const hasPending = eligibleMatched.some(([id, ruleset]) => {
         if (options?.force || options?.onlyField) return true;
         const hashForStamp = ruleset.track_body_hash === false ? undefined : bodyHash;
         return !hasMatchingStamp(frontmatterSnapshot, id, ruleset.version, hashForStamp);
