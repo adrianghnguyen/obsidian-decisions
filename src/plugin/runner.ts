@@ -37,6 +37,43 @@ export interface CatchUpSummary {
   errors: Array<{ path: string; message: string }>;
 }
 
+export interface DryRunFileItem {
+  file: TFile;
+  path: string;
+  mtimeAtDryRun: number;
+  frontmatterSnapshot: Record<string, unknown>;
+  plans: EvaluationPlan[];
+  fieldUpdateCount: number;
+  tagAddCount: number;
+  hasTriageOrRisk: boolean;
+  hasChanges: boolean;
+}
+
+export interface BulkDryRunProgress {
+  scanned: number;
+  totalCandidates: number;
+  evaluated: number;
+  cap: number | null;
+  currentPath: string;
+}
+
+export interface BulkDryRunResult {
+  items: DryRunFileItem[];
+  totalMatchedVaultFiles: number;
+  remainingAfterCap: number;
+  skippedUpToDate: number;
+  skippedCooldown: number;
+  skippedOptOut: number;
+  cancelled: boolean;
+  errors: Array<{ path: string; message: string }>;
+}
+
+export interface BulkApplySummary {
+  applied: number;
+  skippedStale: string[];
+  errors: Array<{ path: string; message: string }>;
+}
+
 export class DecisionsRunner {
   private readonly app: App;
   private readonly getSettings: () => DecisionsPluginSettings;
@@ -268,6 +305,209 @@ export class DecisionsRunner {
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         summary.errors.push({ path: file.path, message });
+      }
+    }
+
+    return summary;
+  }
+
+  countMatchingFiles(config: DecisionsConfig, rulesetId?: string): number {
+    return this.app.vault.getMarkdownFiles().filter((file) => {
+      const matched = this.matchRulesetsForPath(file.path, config);
+      if (rulesetId) {
+        return matched.some(([id]) => id === rulesetId);
+      }
+      return matched.length > 0;
+    }).length;
+  }
+
+  async runBulkDryRun(options?: {
+    rulesetId?: string;
+    onlyField?: string;
+    limit?: number;
+    force?: boolean;
+    config?: DecisionsConfig;
+    signal?: AbortSignal;
+    onProgress?: (progress: BulkDryRunProgress) => void;
+  }): Promise<BulkDryRunResult> {
+    let config = options?.config;
+    if (!config) {
+      const loaded = await this.loadConfig();
+      if (!loaded.config) {
+        throw new Error(loaded.errors.join("\n"));
+      }
+      config = loaded.config;
+    }
+
+    const settings = this.getSettings();
+    const cooldownMs = Math.max(0, settings.cooldownSeconds) * 1000;
+    const now = Date.now();
+    const cap =
+      options?.limit !== undefined && options.limit > 0 ? options.limit : null;
+
+    const matchedFiles = this.app.vault.getMarkdownFiles().filter((file) => {
+      const matched = this.matchRulesetsForPath(file.path, config);
+      if (options?.rulesetId) {
+        return matched.some(([id]) => id === options.rulesetId);
+      }
+      return matched.length > 0;
+    });
+
+    const result: BulkDryRunResult = {
+      items: [],
+      totalMatchedVaultFiles: matchedFiles.length,
+      remainingAfterCap: 0,
+      skippedUpToDate: 0,
+      skippedCooldown: 0,
+      skippedOptOut: 0,
+      cancelled: false,
+      errors: [],
+    };
+
+    for (let i = 0; i < matchedFiles.length; i += 1) {
+      if (options?.signal?.aborted) {
+        result.cancelled = true;
+        break;
+      }
+
+      const file = matchedFiles[i];
+      options?.onProgress?.({
+        scanned: i + 1,
+        totalCandidates: matchedFiles.length,
+        evaluated: result.items.length,
+        cap,
+        currentPath: file.path,
+      });
+
+      if (!options?.force && cooldownMs > 0 && now - file.stat.mtime < cooldownMs) {
+        result.skippedCooldown += 1;
+        continue;
+      }
+
+      let matched = this.matchRulesetsForPath(file.path, config);
+      if (options?.rulesetId) {
+        matched = matched.filter(([id]) => id === options.rulesetId);
+      }
+      if (matched.length === 0) {
+        continue;
+      }
+
+      const frontmatterSnapshot: Record<string, unknown> = {
+        ...(this.app.metadataCache.getFileCache(file)?.frontmatter ?? {}),
+      };
+
+      if (!options?.force && isNoteSkipped(frontmatterSnapshot)) {
+        result.skippedOptOut += 1;
+        continue;
+      }
+
+      // Check stamps locally before hitting the API or consuming the batch cap
+      const content = await this.app.vault.cachedRead(file);
+      const bodyHash = await hashBody(content);
+      const hasPending = matched.some(([id, ruleset]) => {
+        if (options?.force || options?.onlyField) return true;
+        const hashForStamp = ruleset.track_body_hash === false ? undefined : bodyHash;
+        return !hasMatchingStamp(frontmatterSnapshot, id, ruleset.version, hashForStamp);
+      });
+
+      if (!hasPending) {
+        result.skippedUpToDate += 1;
+        continue;
+      }
+
+      if (cap !== null && result.items.length >= cap) {
+        result.remainingAfterCap += 1;
+        continue;
+      }
+
+      try {
+        const evalResult = await this.evaluateFile(file, {
+          force: options?.force,
+          onlyField: options?.onlyField,
+          rulesetId: options?.rulesetId,
+          config,
+        });
+
+        if (evalResult.plans.length === 0) {
+          result.skippedUpToDate += 1;
+          continue;
+        }
+
+        let fieldUpdateCount = 0;
+        let tagAddCount = 0;
+        let hasTriageOrRisk = false;
+        let hasChanges = false;
+
+        for (const plan of evalResult.plans) {
+          fieldUpdateCount += Object.keys(plan.fieldPatches).length;
+          tagAddCount += plan.tagsToAdd.length;
+          if (
+            plan.triageSuggestions.length > 0 ||
+            plan.fieldEvaluations.some(
+              (ev) => ev.status === "triage" || ev.status === "risk_flagged"
+            )
+          ) {
+            hasTriageOrRisk = true;
+          }
+          if (
+            Object.keys(plan.fieldPatches).length > 0 ||
+            plan.tagsToAdd.length > 0 ||
+            plan.triageSuggestions.length > 0 ||
+            plan.nextDecisionsState !== undefined
+          ) {
+            hasChanges = true;
+          }
+        }
+
+        result.items.push({
+          file,
+          path: file.path,
+          mtimeAtDryRun: file.stat.mtime,
+          frontmatterSnapshot,
+          plans: evalResult.plans,
+          fieldUpdateCount,
+          tagAddCount,
+          hasTriageOrRisk,
+          hasChanges,
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        result.errors.push({ path: file.path, message });
+      }
+    }
+
+    return result;
+  }
+
+  async applyApprovedItems(
+    items: DryRunFileItem[],
+    onProgress?: (done: number, total: number, path: string) => void
+  ): Promise<BulkApplySummary> {
+    const summary: BulkApplySummary = {
+      applied: 0,
+      skippedStale: [],
+      errors: [],
+    };
+
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      onProgress?.(i + 1, items.length, item.path);
+
+      try {
+        const live = this.app.vault.getAbstractFileByPath(item.path);
+        if (!(live instanceof TFile)) {
+          summary.skippedStale.push(item.path);
+          continue;
+        }
+        if (live.stat.mtime !== item.mtimeAtDryRun) {
+          summary.skippedStale.push(item.path);
+          continue;
+        }
+        await this.applyPlans(live, item.plans);
+        summary.applied += 1;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        summary.errors.push({ path: item.path, message });
       }
     }
 

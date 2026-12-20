@@ -1,4 +1,9 @@
 import { Notice, Plugin, TFile } from "obsidian";
+import {
+  BulkDryRunProgressModal,
+  BulkReviewModal,
+  BulkRunConfigModal,
+} from "./plugin/bulk-modals";
 import { DecisionsPreviewModal } from "./plugin/preview-modal";
 import { DecisionsRunner } from "./plugin/runner";
 import {
@@ -66,6 +71,14 @@ export default class DecisionsPlugin extends Plugin {
       name: "Run incremental catch-up across vault",
       callback: () => {
         void this.runCatchUp();
+      },
+    });
+
+    this.addCommand({
+      id: "bulk-classify-backfill",
+      name: "Bulk classify / backfill (dry-run & approve)…",
+      callback: () => {
+        void this.openBulkConfigModal();
       },
     });
 
@@ -139,7 +152,73 @@ export default class DecisionsPlugin extends Plugin {
     }
   }
 
+  private async openBulkConfigModal(): Promise<void> {
+    try {
+      const loaded = await this.runner.loadConfig();
+      if (!loaded.config) {
+        new Notice(`Decisions config error: ${loaded.errors.join("; ")}`);
+        return;
+      }
+      const config = loaded.config;
+      new BulkRunConfigModal(
+        this.app,
+        this.runner,
+        config,
+        this.settings.defaultBulkBatchLimit,
+        (options) => {
+          new BulkDryRunProgressModal(
+            this.app,
+            this.runner,
+            config,
+            options,
+            (result) => {
+              this.setStatus("Decisions: idle");
+              new BulkReviewModal(this.app, this.runner, result).open();
+            }
+          ).open();
+        }
+      ).open();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      new Notice(`Decisions error: ${message}`);
+    }
+  }
+
   private async runCatchUp(): Promise<void> {
+    if (this.settings.requireBulkApproval) {
+      try {
+        const loaded = await this.runner.loadConfig();
+        if (!loaded.config) {
+          new Notice(`Decisions config error: ${loaded.errors.join("; ")}`);
+          return;
+        }
+        const config = loaded.config;
+        new BulkDryRunProgressModal(
+          this.app,
+          this.runner,
+          config,
+          {
+            limit: this.settings.defaultBulkBatchLimit,
+            force: false,
+          },
+          (result) => {
+            this.setStatus("Decisions: idle");
+            if (result.items.length === 0 && result.errors.length === 0) {
+              new Notice(
+                `Decisions catch-up: nothing pending (${result.skippedUpToDate} up to date, ${result.skippedCooldown} cooling down).`
+              );
+              return;
+            }
+            new BulkReviewModal(this.app, this.runner, result).open();
+          }
+        ).open();
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        new Notice(`Decisions catch-up failed: ${message}`);
+      }
+      return;
+    }
+
     this.setStatus("Decisions: scanning vault...");
     try {
       const summary = await this.runner.runIncrementalCatchUp({

@@ -6,6 +6,8 @@ export interface DecisionsPluginSettings {
   rulesetPath: string;
   model: string;
   cooldownSeconds: number;
+  requireBulkApproval: boolean;
+  defaultBulkBatchLimit: number;
   debugMode: boolean;
 }
 
@@ -14,6 +16,8 @@ export const DEFAULT_SETTINGS: DecisionsPluginSettings = {
   rulesetPath: "Decisions Rules.md",
   model: DEFAULT_DECISIONS_MODEL,
   cooldownSeconds: 45,
+  requireBulkApproval: true,
+  defaultBulkBatchLimit: 50,
   debugMode: false,
 };
 

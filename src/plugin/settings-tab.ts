@@ -177,6 +177,42 @@ export class DecisionsSettingTab extends PluginSettingTab {
           })
       );
 
+    new Setting(containerEl)
+      .setName("Require dry-run approval for bulk runs")
+      .setDesc(
+        "When enabled, incremental catch-up evaluates notes into a review modal with value distributions and lazy per-file diffs before writing anything."
+      )
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.requireBulkApproval)
+          .onChange(async (value) => {
+            this.plugin.settings.requireBulkApproval = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Default bulk batch cap")
+      .setDesc(
+        "Maximum pending notes evaluated per bulk dry run. Capped batches are resumable via decisions_state stamps."
+      )
+      .addDropdown((dropdown) =>
+        dropdown
+          .addOption("20", "20 notes")
+          .addOption("50", "50 notes (recommended)")
+          .addOption("100", "100 notes")
+          .addOption("250", "250 notes")
+          .addOption("0", "All (uncapped)")
+          .setValue(String(this.plugin.settings.defaultBulkBatchLimit))
+          .onChange(async (value) => {
+            const parsed = Number.parseInt(value, 10);
+            if (Number.isFinite(parsed) && parsed >= 0) {
+              this.plugin.settings.defaultBulkBatchLimit = parsed;
+              await this.plugin.saveSettings();
+            }
+          })
+      );
+
     new Setting(containerEl).setName("Advanced").setHeading();
 
     new Setting(containerEl)

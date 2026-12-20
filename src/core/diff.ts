@@ -1,0 +1,331 @@
+import { normalizeTagName } from "./evaluator";
+import { DECISIONS_STATE_KEY, upsertStateStamp } from "./state";
+import type { EvaluationPlan } from "./types";
+
+export interface DiffLine {
+  kind: "context" | "add" | "remove";
+  text: string;
+}
+
+export interface BulkFieldDistribution {
+  field: string;
+  counts: Array<{ label: string; count: number }>;
+}
+
+export interface BulkSummaryStats {
+  totalFiles: number;
+  filesToModify: number;
+  totalFieldUpdates: number;
+  totalTagsToAdd: number;
+  filesWithTriage: number;
+  filesWithRiskFlags: number;
+  totalInputTokens: number;
+  distributions: BulkFieldDistribution[];
+}
+
+function toStringArray(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value.filter((item): item is string => typeof item === "string");
+  }
+  if (typeof value === "string" && value.trim()) {
+    return value
+      .split(/[,\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+  return [];
+}
+
+function cloneFrontmatter(fm: Record<string, unknown>): Record<string, unknown> {
+  const copy: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fm)) {
+    copy[key] = Array.isArray(value) ? [...value] : value;
+  }
+  return copy;
+}
+
+function formatScalar(value: unknown): string {
+  if (value === null) return "null";
+  if (typeof value === "string") {
+    return /[:#\n]/.test(value) ? JSON.stringify(value) : value;
+  }
+  if (typeof value === "object") {
+    return JSON.stringify(value);
+  }
+  return String(value);
+}
+
+function valuesEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    return a.every((item, idx) => Object.is(item, b[idx]));
+  }
+  return false;
+}
+
+/**
+ * Simulates applying one or more EvaluationPlans sequentially onto a copy of
+ * `existingFrontmatter` without mutating the input object.
+ */
+export function simulateApplyPlans(
+  existingFrontmatter: Record<string, unknown>,
+  plans: EvaluationPlan[]
+): Record<string, unknown> {
+  const next = cloneFrontmatter(existingFrontmatter);
+
+  for (const plan of plans) {
+    for (const [key, value] of Object.entries(plan.fieldPatches)) {
+      next[key] = value;
+    }
+
+    if (plan.tagsToAdd.length > 0) {
+      const existing = toStringArray(next.tags);
+      const seen = new Set(existing.map((tag) => normalizeTagName(tag).toLowerCase()));
+      const merged = [...existing];
+      for (const rawTag of plan.tagsToAdd) {
+        const normalized = normalizeTagName(rawTag);
+        if (normalized && !seen.has(normalized.toLowerCase())) {
+          seen.add(normalized.toLowerCase());
+          merged.push(normalized);
+        }
+      }
+      next.tags = merged;
+    }
+
+    if (plan.triageSuggestions.length > 0) {
+      next.needs_triage = true;
+      const existing = toStringArray(next.triage_suggestions);
+      const seen = new Set(existing);
+      const merged = [...existing];
+      for (const suggestion of plan.triageSuggestions) {
+        if (!seen.has(suggestion)) {
+          seen.add(suggestion);
+          merged.push(suggestion);
+        }
+      }
+      next.triage_suggestions = merged;
+    }
+
+    if (plan.nextDecisionsState !== undefined) {
+      next[DECISIONS_STATE_KEY] = upsertStateStamp(
+        next,
+        plan.rulesetId,
+        plan.version,
+        plan.bodyHash
+      );
+    }
+  }
+
+  return next;
+}
+
+const MAX_ARRAY_CONTEXT_ITEMS = 6;
+
+/**
+ * Builds a concise unified frontmatter diff containing only keys that changed
+ * or were added by `plans`.
+ */
+export function buildFrontmatterDiff(
+  existingFrontmatter: Record<string, unknown>,
+  plans: EvaluationPlan[]
+): DiffLine[] {
+  const after = simulateApplyPlans(existingFrontmatter, plans);
+  const lines: DiffLine[] = [];
+
+  for (const key of Object.keys(after)) {
+    const beforeVal = existingFrontmatter[key];
+    const afterVal = after[key];
+
+    if (valuesEqual(beforeVal, afterVal)) {
+      continue;
+    }
+
+    if (Array.isArray(afterVal) && (beforeVal === undefined || Array.isArray(beforeVal))) {
+      const beforeArr = Array.isArray(beforeVal) ? beforeVal.map(formatScalar) : [];
+      const afterArr = afterVal.map(formatScalar);
+      const beforeSet = new Set(beforeArr);
+      const afterSet = new Set(afterArr);
+
+      lines.push({ kind: "context", text: `${key}:` });
+
+      const unchanged = beforeArr.filter((item) => afterSet.has(item));
+      const shownContext = unchanged.slice(0, MAX_ARRAY_CONTEXT_ITEMS);
+      for (const item of shownContext) {
+        lines.push({ kind: "context", text: `  - ${item}` });
+      }
+      if (unchanged.length > MAX_ARRAY_CONTEXT_ITEMS) {
+        lines.push({
+          kind: "context",
+          text: `  ... (${unchanged.length - MAX_ARRAY_CONTEXT_ITEMS} unchanged)`,
+        });
+      }
+
+      for (const item of beforeArr) {
+        if (!afterSet.has(item)) {
+          lines.push({ kind: "remove", text: `  - ${item}` });
+        }
+      }
+      for (const item of afterArr) {
+        if (!beforeSet.has(item)) {
+          lines.push({ kind: "add", text: `  - ${item}` });
+        }
+      }
+      continue;
+    }
+
+    if (beforeVal !== undefined) {
+      lines.push({ kind: "remove", text: `${key}: ${formatScalar(beforeVal)}` });
+    }
+    lines.push({ kind: "add", text: `${key}: ${formatScalar(afterVal)}` });
+  }
+
+  return lines;
+}
+
+export function summarizeBulkDryRun(
+  items: Array<{ plans: EvaluationPlan[] }>
+): BulkSummaryStats {
+  let filesToModify = 0;
+  let totalFieldUpdates = 0;
+  let totalTagsToAdd = 0;
+  let filesWithTriage = 0;
+  let filesWithRiskFlags = 0;
+  let totalInputTokens = 0;
+
+  const distMap = new Map<string, Map<string, number>>();
+
+  const recordDist = (field: string, label: string): void => {
+    let counts = distMap.get(field);
+    if (!counts) {
+      counts = new Map<string, number>();
+      distMap.set(field, counts);
+    }
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  };
+
+  for (const item of items) {
+    let modifiesFile = false;
+    let hasTriage = false;
+    let hasRisk = false;
+
+    for (const plan of item.plans) {
+      const fieldCount = Object.keys(plan.fieldPatches).length;
+      const tagCount = plan.tagsToAdd.length;
+      totalFieldUpdates += fieldCount;
+      totalTagsToAdd += tagCount;
+      if (fieldCount > 0 || tagCount > 0 || plan.triageSuggestions.length > 0 || plan.nextDecisionsState !== undefined) {
+        modifiesFile = true;
+      }
+
+      const tokens =
+        plan.usageMetadata?.totalTokenCount ?? plan.usageMetadata?.promptTokenCount ?? 0;
+      totalInputTokens += tokens;
+
+      for (const ev of plan.fieldEvaluations) {
+        if (ev.status === "apply") {
+          recordDist(ev.field, String(ev.proposedValue));
+        } else if (ev.status === "risk_flagged") {
+          hasRisk = true;
+          recordDist(ev.field, `(risk: ${String(ev.proposedValue)})`);
+        } else if (ev.status === "triage") {
+          hasTriage = true;
+          recordDist(ev.field, "(triage)");
+        }
+      }
+    }
+
+    if (modifiesFile) filesToModify += 1;
+    if (hasTriage) filesWithTriage += 1;
+    if (hasRisk) filesWithRiskFlags += 1;
+  }
+
+  const distributions: BulkFieldDistribution[] = Array.from(distMap.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([field, counts]) => ({
+      field,
+      counts: Array.from(counts.entries())
+        .sort(([, a], [, b]) => b - a)
+        .map(([label, count]) => ({ label, count })),
+    }));
+
+  return {
+    totalFiles: items.length,
+    filesToModify,
+    totalFieldUpdates,
+    totalTagsToAdd,
+    filesWithTriage,
+    filesWithRiskFlags,
+    totalInputTokens,
+    distributions,
+  };
+}
+
+export function renderBulkDryRunMarkdownReport(
+  items: Array<{
+    path: string;
+    frontmatterSnapshot: Record<string, unknown>;
+    plans: EvaluationPlan[];
+  }>,
+  stats: BulkSummaryStats,
+  options?: { maxDetailedDiffs?: number; remainingAfterCap?: number }
+): string {
+  const maxDetailed = options?.maxDetailedDiffs ?? 100;
+  const lines: string[] = [];
+
+  lines.push("# Decisions Bulk Dry-Run Report");
+  lines.push("");
+  lines.push(`- **Files evaluated:** ${stats.totalFiles}`);
+  lines.push(`- **Files to modify:** ${stats.filesToModify}`);
+  lines.push(`- **Field updates:** ${stats.totalFieldUpdates}`);
+  lines.push(`- **Tags to append:** ${stats.totalTagsToAdd}`);
+  lines.push(`- **Files with triage items:** ${stats.filesWithTriage}`);
+  lines.push(`- **Files with risk flags:** ${stats.filesWithRiskFlags}`);
+  lines.push(`- **Input tokens:** ${stats.totalInputTokens}`);
+  if ((options?.remainingAfterCap ?? 0) > 0) {
+    lines.push(
+      `- **Remaining pending after batch cap:** ${options?.remainingAfterCap}`
+    );
+  }
+  lines.push("");
+
+  if (stats.distributions.length > 0) {
+    lines.push("## Value Distributions");
+    lines.push("");
+    for (const dist of stats.distributions) {
+      const summary = dist.counts.map((c) => `${c.label}: ${c.count}`).join(" · ");
+      lines.push(`- **${dist.field}:** ${summary}`);
+    }
+    lines.push("");
+  }
+
+  lines.push("## Per-File Diffs");
+  lines.push("");
+
+  const shown = items.slice(0, maxDetailed);
+  for (const item of shown) {
+    const diffLines = buildFrontmatterDiff(item.frontmatterSnapshot, item.plans);
+    lines.push(`### \`${item.path}\``);
+    lines.push("");
+    if (diffLines.length === 0) {
+      lines.push("_No frontmatter changes._");
+    } else {
+      lines.push("```diff");
+      for (const dl of diffLines) {
+        const prefix = dl.kind === "add" ? "+ " : dl.kind === "remove" ? "- " : "  ";
+        lines.push(`${prefix}${dl.text}`);
+      }
+      lines.push("```");
+    }
+    lines.push("");
+  }
+
+  if (items.length > maxDetailed) {
+    lines.push(
+      `_Showing first ${maxDetailed} of ${items.length} evaluated files. ${items.length - maxDetailed} additional files omitted from report._`
+    );
+    lines.push("");
+  }
+
+  return lines.join("\n");
+}

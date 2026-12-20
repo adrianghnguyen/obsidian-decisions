@@ -87,7 +87,8 @@ decisions_state:
 - **Classify active note (dry-run preview)** — Inspect calibrated probabilities and proposed patches before writing.
 - **Classify active note (apply now)** — Evaluate and apply matching rulesets immediately.
 - **Force re-classify active note (preview)** — Ignore `decisions_state` stamps and preview a fresh evaluation.
-- **Run incremental catch-up across vault** — Process all vault notes missing an up-to-date stamp (respecting edit cooldown).
+- **Run incremental catch-up across vault** — When **Require dry-run approval for bulk runs** is enabled (default), evaluates up to your batch cap (default `50`) and opens the summary + lazy diff review modal before writing anything.
+- **Bulk classify / backfill (dry-run & approve)…** — Choose a ruleset (or all), optional single-field backfill, batch cap (`20` / `50` / `100` / `250` / `All`), and force re-evaluation. Supports value distributions, triage/risk filtering, collapsed lazy per-file diffs (paginated at 50 rows/page), Markdown report export, and a stale-edit guard that skips notes modified after the dry run.
 
 ## Development
 

@@ -24,12 +24,14 @@ CI (`.github/workflows/ci.yml`) runs `typecheck` → `test` → `build` on Node 
   - `state.ts` — Frontmatter stripping, Web Crypto SHA-256 8-char body hashing, flat `decisions_state` list helpers, `decisions_skip`.
   - `decisions-client.ts` — Thin REST client over injectable `HttpTransport`.
   - `evaluator.ts` — Maps ruleset fields/tag_rules to API questions and evaluates responses into `EvaluationPlan` (handling `fill_if_empty`, `update`, `flag_above`, `append_tags`, `needs_triage`, `decisions_state`).
+  - `diff.ts` — Pure frontmatter diff simulator, bulk summary/distribution aggregator, and capped Markdown dry-run report renderer.
 - **`src/plugin/`** — Thin Obsidian wrapper.
   - `settings.ts` — Plugin settings, per-device `localStorage` `autoRunEnabled` toggle, `app.secretStorage` lookup (default secret ID: `gemini-api-key`).
   - `transport.ts` — `requestUrl`-backed `HttpTransport`.
   - `vault-applier.ts` — Atomic `app.fileManager.processFrontMatter` applier.
   - `runner.ts` — Config loader, glob matcher, single-file preview/apply, incremental vault catch-up.
   - `preview-modal.ts` — Dry-run probability inspector modal with Apply button.
+  - `bulk-modals.ts` — Capped bulk launch modal, cancellable progress modal, and summary-first paginated review modal with lazy per-file diffs and Markdown report export.
   - `file-suggest.ts` — Obsidian `AbstractInputSuggest` inline file suggester and `FuzzySuggestModal` Browse picker for `.md` / `.yaml` / `.yml` rulesets.
   - `settings-tab.ts` — `SecretComponent` picker, ruleset path with file picker + validator + example creator, model selector, per-device auto-run toggle, cooldown.
 - **`src/main.ts`** — Plugin entry point, commands, status bar, debounced `modify` listener.
