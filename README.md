@@ -1,9 +1,9 @@
 # Obsidian Decisions
 
 > [!NOTE]
-> **AI-Generated Project:** The initial codebase, architecture, tests, and documentation for this plugin were generated with AI assistance. Review the code and test your `decisions.yaml` rulesets in a sandbox vault (and with dry-run preview) before running automated writes against important notes.
+> **AI-Generated Project:** The initial codebase, architecture, tests, and documentation for this plugin were generated with AI assistance. Review the code and test your `Decisions Rules.md` (or `.yaml`) rulesets in a sandbox vault (and with dry-run preview) before running automated writes against important notes.
 
-Classify and enrich Obsidian notes using a vault-local `decisions.yaml` ruleset and Google's **Gemini Decisions API** (`gemini-decision-2` / `gemini-decision-1`).
+Classify and enrich Obsidian notes using a vault-local Markdown ruleset note (`Decisions Rules.md`, or a raw `.yaml` file) and Google's **Gemini Decisions API** (`gemini-decision-2` / `gemini-decision-1`).
 
 Zero output tokens, calibrated probabilities, controlled tags, confidence-gated triage, and multi-device deduplication built directly into note frontmatter.
 

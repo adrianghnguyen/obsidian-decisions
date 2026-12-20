@@ -54,7 +54,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Default model")
-      .setDesc("Overridden if `model:` is set in your decisions.yaml file.")
+      .setDesc("Overridden if `model:` is set in your ruleset note or YAML file.")
       .addDropdown((dropdown) =>
         dropdown
           .addOption("gemini-decision-2", "gemini-decision-2 (recommended)")

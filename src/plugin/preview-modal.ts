@@ -54,7 +54,7 @@ export class DecisionsPreviewModal extends Modal {
 
     if (this.result.skippedReason === "no_match") {
       contentEl.createEl("p", {
-        text: "No ruleset globs in your decisions.yaml matched this note.",
+        text: "No ruleset globs in your ruleset file matched this note.",
       });
     } else if (this.result.skippedReason === "decisions_skip") {
       contentEl.createEl("p", {
