@@ -1,6 +1,6 @@
 ---
 name: obsidian-decisions
-description: Configure, validate, and safely operate the Obsidian Decisions plugin (YAML/Markdown rulesets powered by Google's Gemini Decisions API). Use when creating or editing `Decisions Rules.md` / `decisions.yaml`, tuning confidence thresholds or rubrics, planning backfills, triaging `needs_triage` notes, or running `obsidian decisions:*` CLI commands.
+description: Configure, validate, and safely operate the Obsidian Decisions plugin (YAML/Markdown rulesets powered by Google's Gemini Decisions API). Use when creating or editing `decision-plugin.md` / `decisions.yaml`, tuning confidence thresholds or rubrics, planning backfills, triaging `needs_triage` notes, or running `obsidian decisions:*` CLI commands.
 ---
 
 # Obsidian Decisions Skill
@@ -9,7 +9,7 @@ The **Decisions** plugin (`obsidian-decisions`) evaluates Obsidian notes against
 
 ## Ruleset Format (Markdown Preferred)
 
-The default ruleset path is `Decisions Rules.md` (raw `.yaml` / `.yml` files with a top-level `rulesets:` map are also supported). The configured ruleset note is automatically excluded from matching any ruleset glob.
+The default ruleset path is `decision-plugin.md` (raw `.yaml` / `.yml` files with a top-level `rulesets:` map are also supported). The configured ruleset note is automatically excluded from matching any ruleset glob.
 
 Use optional YAML frontmatter (`model:` and/or `rulesets:`) plus one or more fenced ```` ```yaml ````, ```` ```yml ````, or ```` ```decisions ```` code blocks. Each code block may start directly with a ruleset ID (shorthand) or wrap entries under `rulesets:`.
 
@@ -84,7 +84,7 @@ daily-notes:
    - **Never hand-edit hashes.** To force re-processing one note, remove its pill in Properties (or run Force re-classify). To opt a note out permanently, set `decisions_skip: true`.
 3. **Bump `version` on schema/rubric changes:** Whenever you change instructions, criteria, or add a field, increment `version` (e.g., `1` → `2`) so incremental catch-up knows which notes need re-evaluation.
 4. **Dry-run before bulk edits:** Test new/edited rulesets on one note with dry-run preview first, then run **Bulk classify / backfill** with a small cap (`20` or `50`). Capped batches resume cleanly via `decisions_state`.
-5. **Secrets stay in Keychain:** Never place API keys inside `data.json`, `Decisions Rules.md`, or `.agents/`. The plugin reads the key from Obsidian Secret Storage (`app.secretStorage`, default ID `gemini-api-key`).
+5. **Secrets stay in Keychain:** Never place API keys inside `data.json`, `decision-plugin.md`, or `.agents/`. The plugin reads the key from Obsidian Secret Storage (`app.secretStorage`, default ID `gemini-api-key`).
 
 ## Obsidian CLI Commands
 
@@ -110,7 +110,7 @@ obsidian vault="<VaultName>" decisions:install-skill
 ## Recommended Workflow for Agents
 
 1. Run `decisions:help format=json` to inspect the live `rulesetPath`, `model`, and active ruleset IDs.
-2. Edit the ruleset note (`Decisions Rules.md` or configured path) — bump `version` when changing rubrics or adding fields.
+2. Edit the ruleset note (`decision-plugin.md` or configured path) — bump `version` when changing rubrics or adding fields.
 3. Run `decisions:validate` to confirm zero syntax or schema errors.
 4. Run `decisions:dry-run path="..."` on 1–2 representative notes to inspect probabilities, triage flags, and unified diffs.
 5. Remind the user to run **Bulk classify / backfill (dry-run & approve)…** in Obsidian with a capped batch (`20–50`) before approving writes across large folders.

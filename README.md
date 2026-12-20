@@ -1,9 +1,9 @@
 # Obsidian Decisions
 
 > [!NOTE]
-> **AI-Generated Project:** The initial codebase, architecture, tests, and documentation for this plugin were generated with AI assistance. Review the code and test your `Decisions Rules.md` (or `.yaml`) rulesets in a sandbox vault (and with dry-run preview) before running automated writes against important notes.
+> **AI-Generated Project:** The initial codebase, architecture, tests, and documentation for this plugin were generated with AI assistance. Review the code and test your `decision-plugin.md` (or `.yaml`) rulesets in a sandbox vault (and with dry-run preview) before running automated writes against important notes.
 
-Classify and enrich Obsidian notes using a vault-local Markdown ruleset note (`Decisions Rules.md`, or a raw `.yaml` file) and Google's **Gemini Decisions API** (`gemini-decision-2` / `gemini-decision-1`).
+Classify and enrich Obsidian notes using a vault-local Markdown ruleset note (`decision-plugin.md`, or a raw `.yaml` file) and Google's **Gemini Decisions API** (`gemini-decision-2` / `gemini-decision-1`).
 
 Zero output tokens, calibrated probabilities, controlled tags, confidence-gated triage, and multi-device deduplication built directly into note frontmatter.
 
@@ -12,12 +12,12 @@ Zero output tokens, calibrated probabilities, controlled tags, confidence-gated 
 1. Install the plugin build artifacts (`main.js`, `manifest.json`, `styles.css`) into `<vault>/.obsidian/plugins/obsidian-decisions/`.
 2. Enable **Decisions** in Obsidian → Settings → Community plugins.
 3. Add your Google AI Studio API key in **Settings → General → Keychain** (default secret ID: `gemini-api-key`), then select it in **Settings → Decisions**.
-4. In **Settings → Decisions**, pick an existing note or `.yaml` file using the inline file suggester or **Browse** modal, or click **Create example** to create a starter `Decisions Rules.md` note (based on [`Decisions Rules.example.md`](./Decisions%20Rules.example.md)). Raw `.yaml` files are also supported (see [`decisions.example.yaml`](./decisions.example.yaml)).
+4. In **Settings → Decisions**, pick an existing note or `.yaml` file using the inline file suggester or **Browse** modal, or click **Create example** to create a starter `decision-plugin.md` note (based on [`Decisions Rules.example.md`](./Decisions%20Rules.example.md)). Raw `.yaml` files are also supported (see [`decisions.example.yaml`](./decisions.example.yaml)).
 5. Open a note matching one of your ruleset globs and run **Decisions: Classify active note (dry-run preview)**.
 
 ## Ruleset Format (Markdown or YAML)
 
-The default format is a **pure Markdown note** (`Decisions Rules.md`) with optional YAML frontmatter (`model:` and/or `rulesets:`) and one or more fenced ```` ```yaml ````, ```` ```yml ````, or ```` ```decisions ```` code blocks. Each code block can either use an explicit `rulesets:` wrapper or start directly with a ruleset ID (shorthand). The configured ruleset note is automatically skipped from matching any glob.
+The default format is a **pure Markdown note** (`decision-plugin.md`) with optional YAML frontmatter (`model:` and/or `rulesets:`) and one or more fenced ```` ```yaml ````, ```` ```yml ````, or ```` ```decisions ```` code blocks. Each code block can either use an explicit `rulesets:` wrapper or start directly with a ruleset ID (shorthand). The configured ruleset note is automatically skipped from matching any glob.
 
 ````markdown
 ---

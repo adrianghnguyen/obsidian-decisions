@@ -146,7 +146,7 @@ inbox-triage:
       "#idea": "New idea"
 \`\`\`
 `;
-    const result = parseRulesetDocument(md, "Decisions Rules.md");
+    const result = parseRulesetDocument(md, "decision-plugin.md");
     expect(result.errors).toEqual([]);
     expect(result.config?.model).toBe("gemini-decision-2");
     expect(Object.keys(result.config?.rulesets ?? {})).toEqual([

@@ -79,10 +79,10 @@ export class DecisionsSettingTab extends PluginSettingTab {
       .addText((text) => {
         rulesetInputEl = text.inputEl;
         text
-          .setPlaceholder("Decisions Rules.md")
+          .setPlaceholder("decision-plugin.md")
           .setValue(this.plugin.settings.rulesetPath)
           .onChange(async (value) => {
-            this.plugin.settings.rulesetPath = value.trim() || "Decisions Rules.md";
+            this.plugin.settings.rulesetPath = value.trim() || "decision-plugin.md";
             await this.plugin.saveSettings();
           });
 
@@ -125,7 +125,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
       )
       .addButton((button) =>
         button.setButtonText("Create example").onClick(async () => {
-          const path = this.plugin.settings.rulesetPath.trim() || "Decisions Rules.md";
+          const path = this.plugin.settings.rulesetPath.trim() || "decision-plugin.md";
           const existing = this.app.vault.getAbstractFileByPath(path);
           if (existing) {
             new Notice(`File already exists at "${path}".`);

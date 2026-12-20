@@ -49,14 +49,14 @@ describe("agent-skill", () => {
   it("includes live vault configuration and CLI commands in guide output", () => {
     const guide = buildLiveAgentGuide({
       version: "0.4.0",
-      rulesetPath: "Decisions Rules.md",
+      rulesetPath: "decision-plugin.md",
       model: "gemini-decision-2",
       configExists: true,
       configErrors: [],
       rulesets: [{ id: "daily-notes", glob: "Private/daily_notes/*.md", version: 2 }],
     });
 
-    expect(guide.markdown).toContain("Decisions Rules.md");
+    expect(guide.markdown).toContain("decision-plugin.md");
     expect(guide.markdown).toContain("daily-notes");
     expect(guide.markdown).toContain("gemini-decision-2");
     expect(guide.json.version).toBe("0.4.0");

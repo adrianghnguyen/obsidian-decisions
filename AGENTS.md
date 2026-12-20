@@ -2,7 +2,7 @@
 
 ## Overview
 
-`obsidian-decisions` is a portable Obsidian plugin that evaluates vault notes against a vault-local Markdown ruleset note (`Decisions Rules.md` with fenced ```` ```yaml ```` / ```` ```decisions ```` blocks) or raw `.yaml` file using Google's **Gemini Decisions API** (`https://generativelanguage.googleapis.com/v1beta/decisions`).
+`obsidian-decisions` is a portable Obsidian plugin that evaluates vault notes against a vault-local Markdown ruleset note (`decision-plugin.md` with fenced ```` ```yaml ```` / ```` ```decisions ```` blocks) or raw `.yaml` file using Google's **Gemini Decisions API** (`https://generativelanguage.googleapis.com/v1beta/decisions`).
 
 Plugin id: `obsidian-decisions`.
 

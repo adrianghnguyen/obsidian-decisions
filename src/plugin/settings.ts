@@ -13,7 +13,7 @@ export interface DecisionsPluginSettings {
 
 export const DEFAULT_SETTINGS: DecisionsPluginSettings = {
   apiKeySecretId: "gemini-api-key",
-  rulesetPath: "Decisions Rules.md",
+  rulesetPath: "decision-plugin.md",
   model: DEFAULT_DECISIONS_MODEL,
   cooldownSeconds: 45,
   requireBulkApproval: true,
