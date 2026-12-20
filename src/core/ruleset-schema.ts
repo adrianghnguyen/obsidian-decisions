@@ -224,22 +224,13 @@ function validateFieldRule(
   } satisfies ScoreFieldRule;
 }
 
-export function parseRulesetYaml(yamlText: string): {
-  config: DecisionsConfig | null;
-  errors: string[];
-} {
-  const errors: string[] = [];
-  let raw: unknown;
-
-  try {
-    raw = parseYaml(yamlText);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return { config: null, errors: [`YAML parse error: ${message}`] };
-  }
-
+function validateParsedDocument(
+  raw: unknown,
+  errors: string[]
+): DecisionsConfig | null {
   if (!isRecord(raw)) {
-    return { config: null, errors: ["Root YAML value must be a mapping object."] };
+    errors.push("Root YAML value must be a mapping object.");
+    return null;
   }
 
   let model: string | undefined;
@@ -253,7 +244,7 @@ export function parseRulesetYaml(yamlText: string): {
 
   if (!isRecord(raw.rulesets) || Object.keys(raw.rulesets).length === 0) {
     errors.push("rulesets must be a non-empty mapping of ruleset id -> configuration.");
-    return { config: null, errors };
+    return null;
   }
 
   const rulesets: Record<string, RulesetConfig> = {};
@@ -334,11 +325,161 @@ export function parseRulesetYaml(yamlText: string): {
   }
 
   if (errors.length > 0) {
+    return null;
+  }
+
+  return { model, rulesets };
+}
+
+export function parseRulesetYaml(yamlText: string): {
+  config: DecisionsConfig | null;
+  errors: string[];
+} {
+  const errors: string[] = [];
+  let raw: unknown;
+
+  try {
+    raw = parseYaml(yamlText);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { config: null, errors: [`YAML parse error: ${message}`] };
+  }
+
+  const config = validateParsedDocument(raw, errors);
+  return { config, errors };
+}
+
+const FENCED_BLOCK_RE = /```[ \t]*(yaml|yml|decisions)[ \t]*\r?\n([\s\S]*?)```/gi;
+const FRONTMATTER_RE = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+
+function mergeRulesets(
+  target: Record<string, unknown>,
+  source: Record<string, unknown>,
+  errors: string[]
+): void {
+  for (const [id, value] of Object.entries(source)) {
+    if (id in target) {
+      errors.push(`Duplicate ruleset ID "${id}".`);
+      continue;
+    }
+    target[id] = value;
+  }
+}
+
+/**
+ * Parses either a pure Markdown ruleset note (optional YAML frontmatter + one
+ * or more fenced ```yaml / ```yml / ```decisions code blocks) or a raw YAML
+ * ruleset file.
+ */
+export function parseRulesetDocument(
+  content: string,
+  filePath?: string
+): {
+  config: DecisionsConfig | null;
+  errors: string[];
+} {
+  const isMarkdownPath = filePath?.toLowerCase().endsWith(".md") ?? false;
+  FENCED_BLOCK_RE.lastIndex = 0;
+  const hasFencedBlock = FENCED_BLOCK_RE.test(content);
+  FENCED_BLOCK_RE.lastIndex = 0;
+
+  if (!isMarkdownPath && !hasFencedBlock) {
+    return parseRulesetYaml(content);
+  }
+
+  const errors: string[] = [];
+  let model: unknown = undefined;
+  const combinedRulesets: Record<string, unknown> = {};
+
+  // 1. Optional frontmatter (`model` and/or `rulesets`)
+  const fmMatch = content.match(FRONTMATTER_RE);
+  if (fmMatch) {
+    try {
+      const fmRaw = parseYaml(fmMatch[1]);
+      if (isRecord(fmRaw)) {
+        if (fmRaw.model !== undefined) {
+          model = fmRaw.model;
+        }
+        if (fmRaw.rulesets !== undefined) {
+          if (isRecord(fmRaw.rulesets)) {
+            mergeRulesets(combinedRulesets, fmRaw.rulesets, errors);
+          } else {
+            errors.push("Frontmatter `rulesets` must be a mapping object.");
+          }
+        }
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      errors.push(`Frontmatter YAML parse error: ${message}`);
+    }
+  }
+
+  // 2. Fenced ```yaml / ```yml / ```decisions blocks
+  const body = fmMatch ? content.slice(fmMatch[0].length) : content;
+  let blockIndex = 0;
+  let match: RegExpExecArray | null;
+  FENCED_BLOCK_RE.lastIndex = 0;
+
+  while ((match = FENCED_BLOCK_RE.exec(body)) !== null) {
+    blockIndex += 1;
+    const blockText = match[2];
+    if (!blockText.trim()) {
+      continue;
+    }
+
+    let blockRaw: unknown;
+    try {
+      blockRaw = parseYaml(blockText);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      errors.push(`Code block #${blockIndex} YAML parse error: ${message}`);
+      continue;
+    }
+
+    if (blockRaw === null || blockRaw === undefined) {
+      continue;
+    }
+    if (!isRecord(blockRaw)) {
+      errors.push(`Code block #${blockIndex} must contain a YAML mapping object.`);
+      continue;
+    }
+
+    if (blockRaw.model !== undefined) {
+      model = blockRaw.model;
+    }
+
+    if (blockRaw.rulesets !== undefined) {
+      if (isRecord(blockRaw.rulesets)) {
+        mergeRulesets(combinedRulesets, blockRaw.rulesets, errors);
+      } else {
+        errors.push(`Code block #${blockIndex} \`rulesets\` must be a mapping object.`);
+      }
+    } else {
+      const shorthand: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(blockRaw)) {
+        if (key === "model") {
+          continue;
+        }
+        shorthand[key] = value;
+      }
+      mergeRulesets(combinedRulesets, shorthand, errors);
+    }
+  }
+
+  if (Object.keys(combinedRulesets).length === 0) {
+    if (errors.length === 0) {
+      errors.push(
+        "No fenced ```yaml``` or ```decisions``` code blocks with rulesets found in Markdown file."
+      );
+    }
     return { config: null, errors };
   }
 
-  return {
-    config: { model, rulesets },
-    errors: [],
+  const assembled: Record<string, unknown> = {
+    ...(model !== undefined ? { model } : {}),
+    rulesets: combinedRulesets,
   };
+
+  const config = validateParsedDocument(assembled, errors);
+  return { config, errors };
 }

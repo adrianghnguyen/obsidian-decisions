@@ -11,7 +11,7 @@ export interface DecisionsPluginSettings {
 
 export const DEFAULT_SETTINGS: DecisionsPluginSettings = {
   apiKeySecretId: "gemini-api-key",
-  rulesetPath: "decisions.yaml",
+  rulesetPath: "Decisions Rules.md",
   model: DEFAULT_DECISIONS_MODEL,
   cooldownSeconds: 45,
   debugMode: false,
@@ -51,6 +51,92 @@ export function resolveApiKey(app: App, secretId: string): string {
   const storage = (app as App & { secretStorage?: SecretStorageLike }).secretStorage;
   return storage?.getSecret(id)?.trim() ?? "";
 }
+
+export const STARTER_RULESET_MARKDOWN = `---
+model: gemini-decision-2
+---
+
+# Decisions Rules
+
+Rulesets defined in this note are read by the **Decisions** plugin. Put each ruleset in a fenced \`\`\`yaml\`\`\` (or \`\`\`decisions\`\`\`) code block so you can document your rubrics and thresholds right alongside the rules.
+
+This note is automatically excluded from matching any ruleset glob.
+
+## Daily Notes
+
+Classifies daily notes into a main theme, mood score, and live blocker flag.
+
+\`\`\`yaml
+daily-notes:
+  glob: "Daily Notes/*.md"
+  version: 1
+  auto_apply_threshold: 0.85
+  fields:
+    primary_theme:
+      type: choice
+      write_mode: fill_if_empty
+      instructions: "Pick the main theme of this daily note."
+      criteria:
+        work: "Mostly job, engineering, or meetings"
+        health: "Mostly exercise, sleep, medical, or nutrition"
+        personal: "Family, errands, hobbies, or reflection"
+        learning: "Reading, courses, or research"
+    mood:
+      type: score
+      write_mode: fill_if_empty
+      instructions: "Rate overall mood from the tone and events."
+      criteria:
+        - "1 - Very low"
+        - "2 - Low"
+        - "3 - Neutral"
+        - "4 - Good"
+        - "5 - Great"
+    has_open_blockers:
+      type: noul
+      write_mode: update
+      instructions: "Does the note mention an unresolved blocker or stuck task?"
+\`\`\`
+
+## Inbox Triage
+
+Run-once classification and controlled multi-label tagging for incoming captures.
+
+\`\`\`yaml
+inbox-triage:
+  glob: "Inbox/*.md"
+  version: 1
+  track_body_hash: false
+  auto_apply_threshold: 0.90
+  fields:
+    target_area:
+      type: choice
+      write_mode: fill_if_empty
+      instructions: "Which PARA area does this note belong to?"
+      criteria:
+        Projects: "Tied to an active deliverable with a deadline or outcome"
+        Areas: "Ongoing responsibility (health, finances, career, home)"
+        Resources: "Reference material, articles, how-tos, or general interest"
+        Archive: "Completed, obsolete, or no longer relevant"
+    actionability:
+      type: score
+      write_mode: update
+      instructions: "How immediately actionable is this note?"
+      criteria:
+        - "0 - Pure reference, no action needed"
+        - "1 - Someday/maybe idea"
+        - "2 - Concrete next step needed this week"
+        - "3 - Urgent / time-sensitive"
+  tag_rules:
+    threshold: 0.80
+    write_mode: append_tags
+    candidates:
+      "#idea": "Proposes a new project, product, or experiment"
+      "#decision": "Records a choice made or options being weighed"
+      "#person": "Primarily about a specific person or relationship"
+      "#howto": "Step-by-step instructions, commands, or troubleshooting"
+      "#buy": "Something to purchase or compare before buying"
+\`\`\`
+`;
 
 export const STARTER_RULESET_YAML = `model: gemini-decision-2
 

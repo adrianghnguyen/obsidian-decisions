@@ -2,7 +2,7 @@
 
 ## Overview
 
-`obsidian-decisions` is a portable Obsidian plugin that evaluates vault notes against a vault-local `decisions.yaml` ruleset using Google's **Gemini Decisions API** (`https://generativelanguage.googleapis.com/v1beta/decisions`).
+`obsidian-decisions` is a portable Obsidian plugin that evaluates vault notes against a vault-local Markdown ruleset note (`Decisions Rules.md` with fenced ```` ```yaml ```` / ```` ```decisions ```` blocks) or raw `.yaml` file using Google's **Gemini Decisions API** (`https://generativelanguage.googleapis.com/v1beta/decisions`).
 
 Plugin id: `obsidian-decisions`.
 
@@ -19,7 +19,7 @@ CI (`.github/workflows/ci.yml`) runs `typecheck` → `test` → `build` on Node 
 
 - **`src/core/`** — Pure TypeScript with **zero `obsidian` imports** and **zero `node:*` imports** (mobile-compatible, reusable for a future headless CLI).
   - `types.ts` — Ruleset schema, Decisions API wire types, transport interface, evaluation result types.
-  - `ruleset-schema.ts` — YAML parser and validator (`yaml` package).
+  - `ruleset-schema.ts` — Markdown (`parseRulesetDocument`) and raw YAML (`parseRulesetYaml`) parser and validator (`yaml` package).
   - `glob.ts` — Pure glob matcher (`*`, `**`, `?`, `{a,b}`).
   - `state.ts` — Frontmatter stripping, Web Crypto SHA-256 8-char body hashing, flat `decisions_state` list helpers, `decisions_skip`.
   - `decisions-client.ts` — Thin REST client over injectable `HttpTransport`.
@@ -30,7 +30,8 @@ CI (`.github/workflows/ci.yml`) runs `typecheck` → `test` → `build` on Node 
   - `vault-applier.ts` — Atomic `app.fileManager.processFrontMatter` applier.
   - `runner.ts` — Config loader, glob matcher, single-file preview/apply, incremental vault catch-up.
   - `preview-modal.ts` — Dry-run probability inspector modal with Apply button.
-  - `settings-tab.ts` — `SecretComponent` picker, ruleset path + validator + example generator, model selector, per-device auto-run toggle, cooldown.
+  - `file-suggest.ts` — Obsidian `AbstractInputSuggest` inline file suggester and `FuzzySuggestModal` Browse picker for `.md` / `.yaml` / `.yml` rulesets.
+  - `settings-tab.ts` — `SecretComponent` picker, ruleset path with file picker + validator + example creator, model selector, per-device auto-run toggle, cooldown.
 - **`src/main.ts`** — Plugin entry point, commands, status bar, debounced `modify` listener.
 
 ## Important Constraints

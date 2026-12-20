@@ -80,6 +80,28 @@ export class TFile {
   stat = { mtime: 0 };
 }
 
+export abstract class AbstractInputSuggest<T> {
+  app: unknown;
+  inputEl: unknown;
+  constructor(app: unknown, inputEl: unknown) {
+    this.app = app;
+    this.inputEl = inputEl;
+  }
+  setValue(_value: string): void {}
+  getValue(): string {
+    return "";
+  }
+  close(): void {}
+  protected abstract getSuggestions(query: string): T[] | Promise<T[]>;
+}
+
+export abstract class FuzzySuggestModal<T> extends Modal {
+  setPlaceholder(_placeholder: string): void {}
+  abstract getItems(): T[];
+  abstract getItemText(item: T): string;
+  abstract onChooseItem(item: T, evt: MouseEvent | KeyboardEvent): void;
+}
+
 export async function requestUrl(_params: unknown): Promise<{ status: number; text: string }> {
   return { status: 200, text: "{}" };
 }

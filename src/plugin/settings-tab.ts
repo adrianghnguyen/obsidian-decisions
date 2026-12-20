@@ -1,10 +1,23 @@
 import { Notice, PluginSettingTab, SecretComponent, Setting, type App } from "obsidian";
 import type DecisionsPlugin from "../main";
+import { RulesetFileModal, RulesetFileSuggest } from "./file-suggest";
 import {
   getDeviceAutoRunEnabled,
   setDeviceAutoRunEnabled,
+  STARTER_RULESET_MARKDOWN,
   STARTER_RULESET_YAML,
 } from "./settings";
+
+async function ensureParentFolders(app: App, filePath: string): Promise<void> {
+  const parts = filePath.split("/").slice(0, -1).filter(Boolean);
+  let current = "";
+  for (const part of parts) {
+    current = current ? `${current}/${part}` : part;
+    if (!app.vault.getAbstractFileByPath(current)) {
+      await app.vault.createFolder(current);
+    }
+  }
+}
 
 export class DecisionsSettingTab extends PluginSettingTab {
   private readonly plugin: DecisionsPlugin;
@@ -51,18 +64,38 @@ export class DecisionsSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName("Ruleset configuration").setHeading();
 
     const validationContainer = containerEl.createDiv();
+    let rulesetInputEl: HTMLInputElement | null = null;
 
     new Setting(containerEl)
       .setName("Ruleset file path")
-      .setDesc("Vault-relative path to your YAML ruleset definition (syncs with your vault).")
-      .addText((text) =>
+      .setDesc(
+        "Vault-relative path to a Markdown note (.md with fenced ```yaml``` blocks) or raw .yaml file. Syncs with your vault."
+      )
+      .addText((text) => {
+        rulesetInputEl = text.inputEl;
         text
-          .setPlaceholder("decisions.yaml")
+          .setPlaceholder("Decisions Rules.md")
           .setValue(this.plugin.settings.rulesetPath)
           .onChange(async (value) => {
-            this.plugin.settings.rulesetPath = value.trim() || "decisions.yaml";
+            this.plugin.settings.rulesetPath = value.trim() || "Decisions Rules.md";
             await this.plugin.saveSettings();
-          })
+          });
+
+        new RulesetFileSuggest(this.app, text.inputEl, async (pickedPath) => {
+          this.plugin.settings.rulesetPath = pickedPath;
+          await this.plugin.saveSettings();
+        });
+      })
+      .addButton((button) =>
+        button.setButtonText("Browse").onClick(() => {
+          new RulesetFileModal(this.app, async (pickedPath) => {
+            this.plugin.settings.rulesetPath = pickedPath;
+            if (rulesetInputEl) {
+              rulesetInputEl.value = pickedPath;
+            }
+            await this.plugin.saveSettings();
+          }).open();
+        })
       )
       .addButton((button) =>
         button.setButtonText("Validate").onClick(async () => {
@@ -87,13 +120,20 @@ export class DecisionsSettingTab extends PluginSettingTab {
       )
       .addButton((button) =>
         button.setButtonText("Create example").onClick(async () => {
-          const path = this.plugin.settings.rulesetPath;
+          const path = this.plugin.settings.rulesetPath.trim() || "Decisions Rules.md";
           const existing = this.app.vault.getAbstractFileByPath(path);
           if (existing) {
             new Notice(`File already exists at "${path}".`);
             return;
           }
-          await this.app.vault.create(path, STARTER_RULESET_YAML);
+          await ensureParentFolders(this.app, path);
+          const lower = path.toLowerCase();
+          const starter =
+            lower.endsWith(".yaml") || lower.endsWith(".yml")
+              ? STARTER_RULESET_YAML
+              : STARTER_RULESET_MARKDOWN;
+          await this.app.vault.create(path, starter);
+          await this.app.workspace.openLinkText(path, "", true);
           new Notice(`Created starter ruleset at "${path}".`);
         })
       );

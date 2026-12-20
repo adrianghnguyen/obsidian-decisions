@@ -2,7 +2,7 @@ import { TFile, type App } from "obsidian";
 import { DecisionsClient } from "../core/decisions-client";
 import { buildQuestionsForRuleset, evaluateRulesetResponse } from "../core/evaluator";
 import { matchGlob } from "../core/glob";
-import { parseRulesetYaml } from "../core/ruleset-schema";
+import { parseRulesetDocument } from "../core/ruleset-schema";
 import {
   hasMatchingStamp,
   hashBody,
@@ -64,8 +64,8 @@ export class DecisionsRunner {
       };
     }
 
-    const yamlText = await this.app.vault.cachedRead(abstract);
-    const { config, errors } = parseRulesetYaml(yamlText);
+    const text = await this.app.vault.cachedRead(abstract);
+    const { config, errors } = parseRulesetDocument(text, abstract.path);
     return { config, errors, exists: true };
   }
 
@@ -73,6 +73,9 @@ export class DecisionsRunner {
     path: string,
     config: DecisionsConfig
   ): Array<[string, RulesetConfig]> {
+    if (path === this.getSettings().rulesetPath) {
+      return [];
+    }
     return Object.entries(config.rulesets).filter(([, ruleset]) =>
       matchGlob(ruleset.glob, path)
     );

@@ -12,44 +12,53 @@ Zero output tokens, calibrated probabilities, controlled tags, confidence-gated 
 1. Install the plugin build artifacts (`main.js`, `manifest.json`, `styles.css`) into `<vault>/.obsidian/plugins/obsidian-decisions/`.
 2. Enable **Decisions** in Obsidian → Settings → Community plugins.
 3. Add your Google AI Studio API key in **Settings → General → Keychain** (default secret ID: `gemini-api-key`), then select it in **Settings → Decisions**.
-4. Click **Create example** in Settings to write a starter `decisions.yaml` in your vault root (based on [`decisions.example.yaml`](./decisions.example.yaml)), or point **Ruleset file path** to your own file.
+4. In **Settings → Decisions**, pick an existing note or `.yaml` file using the inline file suggester or **Browse** modal, or click **Create example** to create a starter `Decisions Rules.md` note (based on [`Decisions Rules.example.md`](./Decisions%20Rules.example.md)). Raw `.yaml` files are also supported (see [`decisions.example.yaml`](./decisions.example.yaml)).
 5. Open a note matching one of your ruleset globs and run **Decisions: Classify active note (dry-run preview)**.
 
-## `decisions.yaml` Schema
+## Ruleset Format (Markdown or YAML)
+
+The default format is a **pure Markdown note** (`Decisions Rules.md`) with optional YAML frontmatter (`model:` and/or `rulesets:`) and one or more fenced ```` ```yaml ````, ```` ```yml ````, or ```` ```decisions ```` code blocks. Each code block can either use an explicit `rulesets:` wrapper or start directly with a ruleset ID (shorthand). The configured ruleset note is automatically skipped from matching any glob.
+
+````markdown
+---
+model: gemini-decision-2
+---
+
+## Daily Notes
 
 ```yaml
-model: gemini-decision-2
-
-rulesets:
-  daily-notes:
-    glob: "Private/daily_notes/*.md"
-    version: 1
-    auto_apply_threshold: 0.85
-    fields:
-      primary_theme:
-        type: choice
-        write_mode: fill_if_empty   # or: update
-        instructions: "Pick the main theme of this daily note."
-        criteria:
-          work: "Mostly job, engineering, or meetings"
-          health: "Mostly exercise, sleep, medical, or nutrition"
-          personal: "Family, errands, hobbies, or reflection"
-          learning: "Reading, courses, or research"
-      mood:
-        type: score
-        write_mode: fill_if_empty
-        instructions: "Rate overall mood from the tone and events."
-        criteria:
-          - "1 - Very low"
-          - "2 - Low"
-          - "3 - Neutral"
-          - "4 - Good"
-          - "5 - Great"
-      has_open_blockers:
-        type: noul
-        write_mode: update
-        instructions: "Does the note mention an unresolved blocker or stuck task?"
+daily-notes:
+  glob: "Private/daily_notes/*.md"
+  version: 1
+  auto_apply_threshold: 0.85
+  fields:
+    primary_theme:
+      type: choice
+      write_mode: fill_if_empty   # or: update
+      instructions: "Pick the main theme of this daily note."
+      criteria:
+        work: "Mostly job, engineering, or meetings"
+        health: "Mostly exercise, sleep, medical, or nutrition"
+        personal: "Family, errands, hobbies, or reflection"
+        learning: "Reading, courses, or research"
+    mood:
+      type: score
+      write_mode: fill_if_empty
+      instructions: "Rate overall mood from the tone and events."
+      criteria:
+        - "1 - Very low"
+        - "2 - Low"
+        - "3 - Neutral"
+        - "4 - Good"
+        - "5 - Great"
+    has_open_blockers:
+      type: noul
+      write_mode: update
+      instructions: "Does the note mention an unresolved blocker or stuck task?"
 ```
+````
+
+Raw `.yaml` / `.yml` files with a top-level `rulesets:` mapping continue to work unchanged.
 
 ### Question Types
 - **`noul`**: Yes/no probability. Use `threshold` for standard confidence gating, or `flag_above` (e.g., `0.15`) for asymmetric risk checks like PII/secrets.

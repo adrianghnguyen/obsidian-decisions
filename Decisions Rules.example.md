@@ -1,0 +1,120 @@
+---
+model: gemini-decision-2
+---
+
+# Decisions Rules
+
+Define each ruleset in its own fenced ```yaml``` (or ```decisions```) code block so you can keep rubric notes, explanations, and wikilinks right alongside your rules. This note is automatically excluded from matching any ruleset glob.
+
+Raw `.yaml` / `.yml` ruleset files remain supported too (see [`decisions.example.yaml`](./decisions.example.yaml)).
+
+## Daily Notes
+
+Classifies daily notes into a main theme, mood score, and live blocker flag.
+
+```yaml
+daily-notes:
+  glob: "Private/daily_notes/*.md"
+  version: 1
+  auto_apply_threshold: 0.85
+  fields:
+    primary_theme:
+      type: choice
+      write_mode: fill_if_empty
+      instructions: "Pick the main theme of this daily note."
+      criteria:
+        work: "Mostly job, engineering, or meetings"
+        health: "Mostly exercise, sleep, medical, or nutrition"
+        personal: "Family, errands, hobbies, or reflection"
+        learning: "Reading, courses, or research"
+    mood:
+      type: score
+      write_mode: fill_if_empty
+      instructions: "Rate overall mood from the tone and events."
+      criteria:
+        - "1 - Very low"
+        - "2 - Low"
+        - "3 - Neutral"
+        - "4 - Good"
+        - "5 - Great"
+    has_open_blockers:
+      type: noul
+      write_mode: update
+      instructions: "Does the note mention an unresolved blocker or stuck task?"
+```
+
+## Inbox Triage
+
+Run-once classification and controlled multi-label tagging for incoming captures.
+
+```yaml
+inbox-triage:
+  glob: "Inbox/*.md"
+  version: 1
+  track_body_hash: false
+  auto_apply_threshold: 0.90
+  fields:
+    target_area:
+      type: choice
+      write_mode: fill_if_empty
+      instructions: "Which PARA area does this note belong to?"
+      criteria:
+        Projects: "Tied to an active deliverable with a deadline or outcome"
+        Areas: "Ongoing responsibility (health, finances, career, home)"
+        Resources: "Reference material, articles, how-tos, or general interest"
+        Archive: "Completed, obsolete, or no longer relevant"
+    actionability:
+      type: score
+      write_mode: update
+      instructions: "How immediately actionable is this note?"
+      criteria:
+        - "0 - Pure reference, no action needed"
+        - "1 - Someday/maybe idea"
+        - "2 - Concrete next step needed this week"
+        - "3 - Urgent / time-sensitive"
+  tag_rules:
+    threshold: 0.80
+    write_mode: append_tags
+    candidates:
+      "#idea": "Proposes a new project, product, or experiment"
+      "#decision": "Records a choice made or options being weighed"
+      "#person": "Primarily about a specific person or relationship"
+      "#howto": "Step-by-step instructions, commands, or troubleshooting"
+      "#buy": "Something to purchase or compare before buying"
+```
+
+## Publish Guard
+
+Asymmetric low-threshold safety checks before publishing notes publicly.
+
+```yaml
+publish-guard:
+  glob: "Public/**/*.md"
+  version: 1
+  fields:
+    contains_pii:
+      type: noul
+      flag_above: 0.15
+      write_mode: update
+      instructions: "Contains personal addresses, phone numbers, emails, or financial/medical details?"
+    mentions_private_names:
+      type: noul
+      flag_above: 0.20
+      write_mode: update
+      instructions: "Names private individuals (colleagues, friends, family) in non-public context?"
+    work_confidential:
+      type: noul
+      flag_above: 0.15
+      write_mode: update
+      instructions: "Contains internal employer metrics, unreleased plans, or proprietary details?"
+    contains_secrets:
+      type: noul
+      flag_above: 0.10
+      write_mode: update
+      instructions: "Looks like an API key, token, password, or private URL?"
+    has_broken_private_context:
+      type: noul
+      flag_above: 0.70
+      write_mode: update
+      instructions: "Relies on unexplained private wikilinks or TODOs that would confuse outside readers?"
+```
