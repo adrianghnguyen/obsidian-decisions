@@ -45,7 +45,8 @@ export class BulkRunConfigModal extends Modal {
     runner: DecisionsRunner,
     config: DecisionsConfig,
     defaultLimit: number,
-    onStart: (options: BulkRunOptions) => void
+    onStart: (options: BulkRunOptions) => void,
+    initialRulesetId?: string
   ) {
     super(app);
     this.runner = runner;
@@ -53,6 +54,9 @@ export class BulkRunConfigModal extends Modal {
     this.defaultLimit = defaultLimit;
     this.selectedLimit = defaultLimit;
     this.onStart = onStart;
+    if (initialRulesetId && initialRulesetId in config.rulesets) {
+      this.selectedRulesetId = initialRulesetId;
+    }
   }
 
   onOpen(): void {
@@ -64,11 +68,45 @@ export class BulkRunConfigModal extends Modal {
     modalEl.addClass("decisions-bulk-modal");
     contentEl.empty();
 
-    contentEl.createEl("h2", { text: "Bulk classify / backfill (dry run)" });
-    contentEl.createDiv({
-      cls: "decisions-preview-meta",
-      text: "Evaluates matching pending notes without modifying them, then opens a summary and lazy diff review modal.",
+    const title = this.selectedRulesetId
+      ? `Bulk classify — ${this.selectedRulesetId}`
+      : "Bulk classify / backfill (dry run)";
+    contentEl.createEl("h2", { text: title });
+
+    const preflight = this.runner.getRulesetPreflight(
+      this.config,
+      this.selectedRulesetId || undefined
+    );
+    const funnel = contentEl.createDiv({ cls: "decisions-preflight-funnel" });
+    funnel.createDiv({
+      cls: "decisions-preflight-label",
+      text: "Pre-flight (local, 0 API tokens)",
     });
+    const skippedParts: string[] = [];
+    if (preflight.filteredOut > 0) {
+      skippedParts.push(`${preflight.filteredOut} excluded/filtered`);
+    }
+    if (preflight.optOut > 0) {
+      skippedParts.push(`${preflight.optOut} opted out`);
+    }
+    const skippedText =
+      skippedParts.length > 0 ? skippedParts.join(", ") : "0 excluded/filtered";
+    funnel.createDiv({
+      cls: "decisions-preflight-numbers",
+      text: `${preflight.totalGlobMatched} glob matched  →  ${skippedText}  →  ${preflight.eligible} eligible`,
+    });
+    if (preflight.samplePaths.length > 0) {
+      const details = funnel.createEl("details", { cls: "decisions-preflight-sample" });
+      const shownLabel =
+        preflight.eligible > preflight.samplePaths.length
+          ? `Show first ${preflight.samplePaths.length} of ${preflight.eligible} eligible notes`
+          : `Show ${preflight.samplePaths.length} eligible ${preflight.samplePaths.length === 1 ? "note" : "notes"}`;
+      details.createEl("summary", { text: shownLabel });
+      const list = details.createEl("ul");
+      for (const path of preflight.samplePaths) {
+        list.createEl("li", { text: path });
+      }
+    }
 
     new Setting(contentEl)
       .setName("Ruleset")
@@ -118,7 +156,7 @@ export class BulkRunConfigModal extends Modal {
           .addOption("100", "100 notes")
           .addOption("250", "250 notes")
           .addOption("0", "All (uncapped)")
-          .setValue(String(this.selectedLimit || this.defaultLimit))
+          .setValue(String(this.selectedLimit))
           .onChange((value) => {
             this.selectedLimit = Number.parseInt(value, 10) || 0;
             this.render();
@@ -126,27 +164,18 @@ export class BulkRunConfigModal extends Modal {
       });
 
     new Setting(contentEl)
-      .setName("Force re-evaluate")
-      .setDesc("Ignore existing decisions_state stamps and decisions_skip flags.")
+      .setName("Force re-run")
+      .setDesc("Ignore stamps and cooldown (path/frontmatter filters stay active).")
       .addToggle((toggle) =>
         toggle.setValue(this.force).onChange((value) => {
           this.force = value;
         })
       );
 
-    const matchedCount = this.runner.countMatchingFiles(
-      this.config,
-      this.selectedRulesetId || undefined
-    );
-    contentEl.createDiv({
-      cls: "decisions-preview-meta",
-      text: `Vault files matching glob: ${matchedCount}`,
-    });
-
-    if (this.selectedLimit === 0 && matchedCount > UNCAPPED_WARNING_THRESHOLD) {
+    if (this.selectedLimit === 0 && preflight.eligible > UNCAPPED_WARNING_THRESHOLD) {
       contentEl.createDiv({
         cls: "decisions-warning-box",
-        text: `Uncapped run selected across ${matchedCount} matching files. Consider starting with a batch of 50 to sanity-check your rubric before evaluating everything.`,
+        text: `Uncapped run selected across ${preflight.eligible} eligible files. Consider starting with a batch of 50 to sanity-check your rubric before evaluating everything.`,
       });
     }
 
@@ -155,10 +184,10 @@ export class BulkRunConfigModal extends Modal {
     cancelBtn.addEventListener("click", () => this.close());
 
     const startBtn = footer.createEl("button", {
-      text: "Start Dry Run",
+      text: "Run dry run",
       cls: "mod-cta",
     });
-    startBtn.disabled = matchedCount === 0;
+    startBtn.disabled = preflight.eligible === 0;
     startBtn.addEventListener("click", () => {
       const opts: BulkRunOptions = {
         rulesetId: this.selectedRulesetId || undefined,

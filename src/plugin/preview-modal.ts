@@ -34,11 +34,18 @@ function badgeClass(status: FieldEvaluationStatus): string {
 export class DecisionsPreviewModal extends Modal {
   private readonly result: FileEvaluationResult;
   private readonly onApply: () => Promise<void>;
+  private readonly onForcePreview?: () => void;
 
-  constructor(app: App, result: FileEvaluationResult, onApply: () => Promise<void>) {
+  constructor(
+    app: App,
+    result: FileEvaluationResult,
+    onApply: () => Promise<void>,
+    onForcePreview?: () => void
+  ) {
     super(app);
     this.result = result;
     this.onApply = onApply;
+    this.onForcePreview = onForcePreview;
   }
 
   onOpen(): void {
@@ -149,6 +156,18 @@ export class DecisionsPreviewModal extends Modal {
     }
 
     const footer = contentEl.createDiv({ cls: "decisions-preview-footer" });
+    if (
+      this.onForcePreview &&
+      (this.result.skippedReason === "up_to_date" ||
+        this.result.skippedReason === "decisions_skip" ||
+        this.result.skippedReason === "filtered_out")
+    ) {
+      const forceBtn = footer.createEl("button", { text: "Force preview" });
+      forceBtn.addEventListener("click", () => {
+        this.close();
+        this.onForcePreview?.();
+      });
+    }
     const closeBtn = footer.createEl("button", { text: "Close" });
     closeBtn.addEventListener("click", () => this.close());
 

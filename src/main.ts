@@ -1,4 +1,4 @@
-import { Notice, Plugin, TFile } from "obsidian";
+import { Notice, Plugin, TFile, type App } from "obsidian";
 import { buildLiveAgentGuide } from "./plugin/agent-skill";
 import {
   BulkDryRunProgressModal,
@@ -7,7 +7,13 @@ import {
 } from "./plugin/bulk-modals";
 import { registerDecisionsCliHandlers } from "./plugin/cli-handlers";
 import { DecisionsPreviewModal } from "./plugin/preview-modal";
-import { DecisionsRunner } from "./plugin/runner";
+import {
+  RulesetPickerModal,
+  RulesetPopover,
+  type RulesetPanelActions,
+  type RulesetPanelState,
+} from "./plugin/ruleset-popover";
+import { DecisionsRunner, type LoadConfigResult } from "./plugin/runner";
 import {
   DEFAULT_SETTINGS,
   getDeviceAutoRunEnabled,
@@ -15,10 +21,16 @@ import {
 } from "./plugin/settings";
 import { DecisionsSettingTab } from "./plugin/settings-tab";
 
+const CONFIG_RELOAD_DEBOUNCE_MS = 400;
+
 export default class DecisionsPlugin extends Plugin {
   settings: DecisionsPluginSettings = { ...DEFAULT_SETTINGS };
   runner!: DecisionsRunner;
   private statusBarEl: HTMLElement | null = null;
+  private activePopover: RulesetPopover | null = null;
+  private cachedConfig: LoadConfigResult | null = null;
+  private activeJobText: string | null = null;
+  private configReloadTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly modifyTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   async onload(): Promise<void> {
@@ -27,78 +39,117 @@ export default class DecisionsPlugin extends Plugin {
 
     this.addSettingTab(new DecisionsSettingTab(this.app, this));
     this.statusBarEl = this.addStatusBarItem();
-    this.setStatus("Decisions: idle");
+    this.statusBarEl.addClass("decisions-status-bar");
+    this.statusBarEl.setAttr("aria-label", "Open Decisions rulesets");
+    this.statusBarEl.setText("Decisions");
+    this.statusBarEl.addEventListener("click", () => {
+      void this.toggleStatusBarPopover();
+    });
+
     registerDecisionsCliHandlers(this);
 
+    // 3 focused commands (A5): full parity with desktop status-bar popover,
+    // including mobile where no status bar exists.
     this.addCommand({
-      id: "classify-active-preview",
-      name: "Classify active note (dry-run preview)",
-      checkCallback: (checking) => {
-        const file = this.app.workspace.getActiveFile();
-        if (!file) return false;
-        if (!checking) {
-          void this.previewActiveFile(file, false);
-        }
-        return true;
-      },
-    });
-
-    this.addCommand({
-      id: "classify-active-apply",
-      name: "Classify active note (apply now)",
-      checkCallback: (checking) => {
-        const file = this.app.workspace.getActiveFile();
-        if (!file) return false;
-        if (!checking) {
-          void this.applyActiveFile(file);
-        }
-        return true;
-      },
-    });
-
-    this.addCommand({
-      id: "classify-active-force",
-      name: "Force re-classify active note (preview)",
-      checkCallback: (checking) => {
-        const file = this.app.workspace.getActiveFile();
-        if (!file) return false;
-        if (!checking) {
-          void this.previewActiveFile(file, true);
-        }
-        return true;
-      },
-    });
-
-    this.addCommand({
-      id: "run-incremental-catchup",
-      name: "Run incremental catch-up across vault",
+      id: "run-ruleset",
+      name: "Run ruleset…",
       callback: () => {
-        void this.runCatchUp();
+        void this.openRulesetPickerModal();
       },
     });
 
     this.addCommand({
-      id: "bulk-classify-backfill",
-      name: "Bulk classify / backfill (dry-run & approve)…",
-      callback: () => {
-        void this.openBulkConfigModal();
+      id: "classify-active",
+      name: "Classify active note",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file) return false;
+        if (!checking) {
+          void this.previewActiveFile(file);
+        }
+        return true;
       },
     });
 
+    this.addCommand({
+      id: "open-ruleset-note",
+      name: "Open ruleset note",
+      callback: () => {
+        void this.openRulesetNote();
+      },
+    });
+
+    // Warm config once layout & metadataCache are ready.
+    this.app.workspace.onLayoutReady(() => {
+      void this.refreshConfig();
+    });
+
+    // Live refresh (A6): debounced reload on ruleset file edits.
     this.registerEvent(
       this.app.vault.on("modify", (abstractFile) => {
-        if (!(abstractFile instanceof TFile) || abstractFile.extension !== "md") {
+        if (!(abstractFile instanceof TFile)) {
           return;
         }
-        if (!getDeviceAutoRunEnabled()) {
-          return;
+        if (abstractFile.path === this.settings.rulesetPath) {
+          this.scheduleConfigReload();
         }
-        this.scheduleAutoRun(abstractFile);
+        if (abstractFile.extension === "md" && getDeviceAutoRunEnabled()) {
+          this.scheduleAutoRun(abstractFile);
+        }
+      })
+    );
+
+    this.registerEvent(
+      this.app.vault.on("create", (abstractFile) => {
+        if (abstractFile.path === this.settings.rulesetPath) {
+          this.scheduleConfigReload();
+        }
+      })
+    );
+
+    this.registerEvent(
+      this.app.vault.on("delete", (abstractFile) => {
+        if (abstractFile.path === this.settings.rulesetPath) {
+          this.scheduleConfigReload();
+        }
+      })
+    );
+
+    this.registerEvent(
+      this.app.vault.on("rename", (abstractFile, oldPath) => {
+        if (
+          abstractFile.path === this.settings.rulesetPath ||
+          oldPath === this.settings.rulesetPath
+        ) {
+          this.scheduleConfigReload();
+        }
+      })
+    );
+
+    // Sync active-note badge on tab switch or frontmatter change.
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", () => {
+        this.updateStatusBar();
+      })
+    );
+
+    this.registerEvent(
+      this.app.metadataCache.on("changed", (file) => {
+        const active = this.app.workspace.getActiveFile();
+        if (active && file.path === active.path) {
+          this.updateStatusBar();
+        }
       })
     );
   }
 
   onunload(): void {
+    this.activePopover?.close();
+    this.activePopover = null;
+    if (this.configReloadTimer) {
+      clearTimeout(this.configReloadTimer);
+      this.configReloadTimer = null;
+    }
     for (const timer of this.modifyTimers.values()) {
       clearTimeout(timer);
     }
@@ -112,6 +163,222 @@ export default class DecisionsPlugin extends Plugin {
 
   async saveSettings(): Promise<void> {
     await this.saveData(this.settings);
+  }
+
+  async refreshConfig(): Promise<LoadConfigResult> {
+    const loaded = await this.runner.loadConfig();
+    this.cachedConfig = loaded;
+    this.updateStatusBar();
+    return loaded;
+  }
+
+  private scheduleConfigReload(): void {
+    if (this.configReloadTimer) {
+      clearTimeout(this.configReloadTimer);
+    }
+    this.configReloadTimer = setTimeout(() => {
+      this.configReloadTimer = null;
+      void this.refreshConfig();
+    }, CONFIG_RELOAD_DEBOUNCE_MS);
+  }
+
+  private setJobStatus(text: string | null): void {
+    this.activeJobText = text;
+    this.updateStatusBar();
+  }
+
+  private updateStatusBar(): void {
+    const el = this.statusBarEl;
+    if (!el) return;
+
+    el.removeClass("is-match", "is-error");
+
+    if (this.activeJobText) {
+      el.setText(`Decisions · ${this.activeJobText}`);
+      el.setAttr("title", this.activeJobText);
+      return;
+    }
+
+    const loaded = this.cachedConfig;
+    if (!loaded) {
+      el.setText("Decisions");
+      el.setAttr("title", "Click to open Decisions rulesets");
+      return;
+    }
+
+    if (!loaded.config) {
+      el.addClass("is-error");
+      el.setText("Decisions · !");
+      el.setAttr("title", loaded.errors[0] ?? "Ruleset configuration error");
+      return;
+    }
+
+    const activeFile = this.app.workspace.getActiveFile();
+    const statuses = this.runner.getActiveFileRulesetStatuses(
+      activeFile,
+      loaded.config,
+      { includeCounts: false }
+    );
+
+    if (statuses.length === 0) {
+      el.setText("Decisions · setup");
+      el.setAttr("title", "No rulesets defined yet");
+      return;
+    }
+
+    const matchCount = statuses.filter((s) => s.activeState === "match").length;
+    if (matchCount > 0) {
+      el.addClass("is-match");
+      el.setText(
+        `Decisions · ${matchCount} ${matchCount === 1 ? "match" : "matches"}`
+      );
+      el.setAttr(
+        "title",
+        `${matchCount} eligible ${matchCount === 1 ? "ruleset matches" : "rulesets match"} the active note`
+      );
+      return;
+    }
+
+    const hasUpToDate = statuses.some((s) => s.activeState === "up_to_date");
+    if (hasUpToDate) {
+      el.setText("Decisions · up to date");
+      el.setAttr("title", "Matching rulesets are already up to date on this note");
+      return;
+    }
+
+    const hasFiltered = statuses.some(
+      (s) => s.activeState === "filtered_out" || s.activeState === "opt_out"
+    );
+    if (hasFiltered) {
+      el.setText("Decisions · filtered");
+      el.setAttr("title", "Active note matched a glob but was filtered out");
+      return;
+    }
+
+    el.setText(
+      `Decisions · ${statuses.length} ${statuses.length === 1 ? "rule" : "rules"}`
+    );
+    el.setAttr("title", "Click to view and run Decisions rulesets");
+  }
+
+  private async buildPanelState(): Promise<RulesetPanelState> {
+    const loaded = await this.refreshConfig();
+    const activeFile = this.app.workspace.getActiveFile();
+    const statuses = loaded.config
+      ? this.runner.getActiveFileRulesetStatuses(activeFile, loaded.config, {
+          includeCounts: true,
+        })
+      : [];
+    return {
+      rulesetPath: this.settings.rulesetPath,
+      activeFile,
+      config: loaded.config,
+      errors: loaded.errors,
+      statuses,
+    };
+  }
+
+  private buildPanelActions(): RulesetPanelActions {
+    return {
+      onPreviewActive: (rulesetId) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file) {
+          new Notice("Open a note first to preview this ruleset.");
+          return;
+        }
+        void this.previewActiveFile(file, { rulesetId });
+      },
+      onApplyActive: (rulesetId) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file) {
+          new Notice("Open a note first to apply this ruleset.");
+          return;
+        }
+        void this.applyActiveFile(file, { rulesetId });
+      },
+      onForcePreviewActive: (rulesetId) => {
+        const file = this.app.workspace.getActiveFile();
+        if (!file) {
+          new Notice("Open a note first to preview this ruleset.");
+          return;
+        }
+        void this.previewActiveFile(file, {
+          rulesetId,
+          force: true,
+          ignoreFilters: true,
+        });
+      },
+      onOpenBulk: (rulesetId) => {
+        void this.openBulkConfigModal(rulesetId);
+      },
+      onOpenRulesetNote: () => {
+        void this.openRulesetNote();
+      },
+      onValidate: () => {
+        void this.validateRulesetsNotice();
+      },
+      onOpenSettings: () => {
+        const appWithSetting = this.app as App & {
+          setting?: { open(): void; openTabById(id: string): void };
+        };
+        appWithSetting.setting?.open();
+        appWithSetting.setting?.openTabById(this.manifest.id);
+      },
+    };
+  }
+
+  private async toggleStatusBarPopover(): Promise<void> {
+    if (this.activePopover) {
+      this.activePopover.close();
+      this.activePopover = null;
+      return;
+    }
+    if (!this.statusBarEl) {
+      await this.openRulesetPickerModal();
+      return;
+    }
+    const state = await this.buildPanelState();
+    const popover = new RulesetPopover(
+      this.statusBarEl,
+      state,
+      this.buildPanelActions(),
+      () => {
+        if (this.activePopover === popover) {
+          this.activePopover = null;
+        }
+      }
+    );
+    this.activePopover = popover;
+    popover.open();
+  }
+
+  private async openRulesetPickerModal(): Promise<void> {
+    const state = await this.buildPanelState();
+    new RulesetPickerModal(this.app, state, this.buildPanelActions()).open();
+  }
+
+  private async openRulesetNote(): Promise<void> {
+    const path = this.settings.rulesetPath;
+    const existing = this.app.vault.getAbstractFileByPath(path);
+    if (!existing) {
+      new Notice(
+        `Ruleset note not found at "${path}". Create or pick one in Settings → Decisions.`
+      );
+      return;
+    }
+    await this.app.workspace.openLinkText(path, "", false);
+  }
+
+  private async validateRulesetsNotice(): Promise<void> {
+    const loaded = await this.refreshConfig();
+    if (loaded.config) {
+      const ids = Object.keys(loaded.config.rulesets);
+      new Notice(
+        `Decisions: valid (${ids.length} ${ids.length === 1 ? "ruleset" : "rulesets"}: ${ids.join(", ")}).`
+      );
+    } else {
+      new Notice(`Decisions config error:\n${loaded.errors.join("\n")}`, 8000);
+    }
   }
 
   async getAgentGuide(): Promise<{
@@ -136,29 +403,45 @@ export default class DecisionsPlugin extends Plugin {
     });
   }
 
-  private setStatus(text: string): void {
-    this.statusBarEl?.setText(text);
-  }
-
-  private async previewActiveFile(file: TFile, force: boolean): Promise<void> {
-    this.setStatus(`Decisions: evaluating ${file.basename}...`);
+  private async previewActiveFile(
+    file: TFile,
+    options?: { rulesetId?: string; force?: boolean; ignoreFilters?: boolean }
+  ): Promise<void> {
+    this.setJobStatus(`evaluating ${file.basename}...`);
     try {
-      const result = await this.runner.evaluateFile(file, { force });
-      this.setStatus("Decisions: idle");
-      new DecisionsPreviewModal(this.app, result, async () => {
-        await this.runner.applyPlans(file, result.plans);
-      }).open();
+      const result = await this.runner.evaluateFile(file, options);
+      this.setJobStatus(null);
+      new DecisionsPreviewModal(
+        this.app,
+        result,
+        async () => {
+          await this.runner.applyPlans(file, result.plans);
+          this.updateStatusBar();
+        },
+        options?.force && options?.ignoreFilters
+          ? undefined
+          : () => {
+              void this.previewActiveFile(file, {
+                rulesetId: options?.rulesetId,
+                force: true,
+                ignoreFilters: true,
+              });
+            }
+      ).open();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.setStatus("Decisions: error");
+      this.setJobStatus(null);
       new Notice(`Decisions error: ${message}`);
     }
   }
 
-  private async applyActiveFile(file: TFile): Promise<void> {
-    this.setStatus(`Decisions: classifying ${file.basename}...`);
+  private async applyActiveFile(
+    file: TFile,
+    options?: { rulesetId?: string }
+  ): Promise<void> {
+    this.setJobStatus(`classifying ${file.basename}...`);
     try {
-      const result = await this.runner.evaluateFile(file);
+      const result = await this.runner.evaluateFile(file, options);
       if (result.skippedReason === "no_match") {
         new Notice("No ruleset matched this note.");
       } else if (result.skippedReason === "decisions_skip") {
@@ -171,17 +454,17 @@ export default class DecisionsPlugin extends Plugin {
         await this.runner.applyPlans(file, result.plans);
         new Notice(`Applied ${result.plans.length} ruleset(s) to ${file.basename}.`);
       }
-      this.setStatus("Decisions: idle");
+      this.setJobStatus(null);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.setStatus("Decisions: error");
+      this.setJobStatus(null);
       new Notice(`Decisions error: ${message}`);
     }
   }
 
-  private async openBulkConfigModal(): Promise<void> {
+  private async openBulkConfigModal(initialRulesetId?: string): Promise<void> {
     try {
-      const loaded = await this.runner.loadConfig();
+      const loaded = await this.refreshConfig();
       if (!loaded.config) {
         new Notice(`Decisions config error: ${loaded.errors.join("; ")}`);
         return;
@@ -193,81 +476,24 @@ export default class DecisionsPlugin extends Plugin {
         config,
         this.settings.defaultBulkBatchLimit,
         (options) => {
+          this.setJobStatus("bulk running…");
           new BulkDryRunProgressModal(
             this.app,
             this.runner,
             config,
             options,
             (result) => {
-              this.setStatus("Decisions: idle");
+              this.setJobStatus(null);
               new BulkReviewModal(this.app, this.runner, result).open();
             }
           ).open();
-        }
+        },
+        initialRulesetId
       ).open();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      this.setJobStatus(null);
       new Notice(`Decisions error: ${message}`);
-    }
-  }
-
-  private async runCatchUp(): Promise<void> {
-    if (this.settings.requireBulkApproval) {
-      try {
-        const loaded = await this.runner.loadConfig();
-        if (!loaded.config) {
-          new Notice(`Decisions config error: ${loaded.errors.join("; ")}`);
-          return;
-        }
-        const config = loaded.config;
-        new BulkDryRunProgressModal(
-          this.app,
-          this.runner,
-          config,
-          {
-            limit: this.settings.defaultBulkBatchLimit,
-            force: false,
-          },
-          (result) => {
-            this.setStatus("Decisions: idle");
-            if (result.items.length === 0 && result.errors.length === 0) {
-              new Notice(
-                `Decisions catch-up: nothing pending (${result.skippedUpToDate} up to date, ${result.skippedFiltered} filtered, ${result.skippedCooldown} cooling down).`
-              );
-              return;
-            }
-            new BulkReviewModal(this.app, this.runner, result).open();
-          }
-        ).open();
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        new Notice(`Decisions catch-up failed: ${message}`);
-      }
-      return;
-    }
-
-    this.setStatus("Decisions: scanning vault...");
-    try {
-      const summary = await this.runner.runIncrementalCatchUp({
-        onProgress: (done, total) => {
-          this.setStatus(`Decisions: ${done}/${total}`);
-        },
-      });
-      this.setStatus("Decisions: idle");
-      const msg =
-        `Decisions catch-up: ${summary.processed} updated, ` +
-        `${summary.skippedUpToDate} up to date, ` +
-        `${summary.skippedFiltered} filtered, ` +
-        `${summary.skippedCooldown} cooling down, ` +
-        `${summary.errors.length} errors.`;
-      new Notice(msg, 6000);
-      if (summary.errors.length > 0 && this.settings.debugMode) {
-        console.warn("[obsidian-decisions] catch-up errors:", summary.errors);
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.setStatus("Decisions: error");
-      new Notice(`Decisions catch-up failed: ${message}`);
     }
   }
 
@@ -292,6 +518,7 @@ export default class DecisionsPlugin extends Plugin {
       const result = await this.runner.evaluateFile(file);
       if (result.plans.length > 0) {
         await this.runner.applyPlans(file, result.plans);
+        this.updateStatusBar();
         if (this.settings.debugMode) {
           console.debug(
             `[obsidian-decisions] auto-applied ${result.plans.length} plan(s) to ${file.path}`

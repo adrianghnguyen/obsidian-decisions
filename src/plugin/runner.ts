@@ -78,6 +78,31 @@ export interface BulkDryRunResult {
   errors: Array<{ path: string; message: string }>;
 }
 
+export interface RulesetPreflightStats {
+  totalGlobMatched: number;
+  filteredOut: number;
+  optOut: number;
+  eligible: number;
+  samplePaths: string[];
+}
+
+export type ActiveRulesetState =
+  | "no_file"
+  | "no_match"
+  | "filtered_out"
+  | "opt_out"
+  | "up_to_date"
+  | "match";
+
+export interface ActiveRulesetStatus {
+  rulesetId: string;
+  version: number;
+  glob: string;
+  activeState: ActiveRulesetState;
+  activeDetail?: string;
+  eligibleCount?: number;
+}
+
 export interface BulkApplySummary {
   applied: number;
   skippedStale: string[];
@@ -368,13 +393,134 @@ export class DecisionsRunner {
   }
 
   countMatchingFiles(config: DecisionsConfig, rulesetId?: string): number {
-    return this.app.vault.getMarkdownFiles().filter((file) => {
-      const matched = this.matchRulesetsForPath(file.path, config);
+    return this.getRulesetPreflight(config, rulesetId).totalGlobMatched;
+  }
+
+  /**
+   * Synchronous, zero-disk-read preflight funnel using metadataCache only.
+   * Counts glob matches, filter exclusions, decisions_skip opt-outs, and eligible files.
+   */
+  getRulesetPreflight(
+    config: DecisionsConfig,
+    rulesetId?: string,
+    maxSamples = 25
+  ): RulesetPreflightStats {
+    const rulesetPath = this.getSettings().rulesetPath;
+    const stats: RulesetPreflightStats = {
+      totalGlobMatched: 0,
+      filteredOut: 0,
+      optOut: 0,
+      eligible: 0,
+      samplePaths: [],
+    };
+
+    for (const file of this.app.vault.getMarkdownFiles()) {
+      let matched = this.matchRulesetsForPath(file.path, config);
       if (rulesetId) {
-        return matched.some(([id]) => id === rulesetId);
+        matched = matched.filter(([id]) => id === rulesetId);
       }
-      return matched.length > 0;
-    }).length;
+      if (matched.length === 0) {
+        continue;
+      }
+
+      stats.totalGlobMatched += 1;
+      const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
+      if (isNoteSkipped(frontmatter)) {
+        stats.optOut += 1;
+        continue;
+      }
+
+      const anyEligible = matched.some(([, ruleset]) =>
+        evaluateRulesetEligibility({
+          filePath: file.path,
+          frontmatter,
+          ruleset,
+          globalConfig: config,
+          ignoredPath: rulesetPath,
+        }).eligible
+      );
+
+      if (!anyEligible) {
+        stats.filteredOut += 1;
+        continue;
+      }
+
+      stats.eligible += 1;
+      if (stats.samplePaths.length < maxSamples) {
+        stats.samplePaths.push(file.path);
+      }
+    }
+
+    return stats;
+  }
+
+  /**
+   * Synchronous, zero-disk-read status for each ruleset against `file`.
+   * Set `includeCounts: true` when rendering the popover/modal to also attach
+   * fast vault-wide eligible counts.
+   */
+  getActiveFileRulesetStatuses(
+    file: TFile | null,
+    config: DecisionsConfig,
+    options?: { includeCounts?: boolean }
+  ): ActiveRulesetStatus[] {
+    const rulesetPath = this.getSettings().rulesetPath;
+    const frontmatter = file
+      ? this.app.metadataCache.getFileCache(file)?.frontmatter
+      : undefined;
+    const optedOut = file ? isNoteSkipped(frontmatter) : false;
+
+    const statuses: ActiveRulesetStatus[] = [];
+    for (const [rulesetId, ruleset] of Object.entries(config.rulesets)) {
+      let activeState: ActiveRulesetState = "no_file";
+      let activeDetail: string | undefined;
+
+      if (file) {
+        if (!matchGlob(ruleset.glob, file.path)) {
+          activeState = "no_match";
+        } else if (file.path === rulesetPath) {
+          activeState = "filtered_out";
+          activeDetail = `is configured ruleset file "${rulesetPath}"`;
+        } else {
+          const eligibility = evaluateRulesetEligibility({
+            filePath: file.path,
+            frontmatter,
+            ruleset,
+            globalConfig: config,
+            ignoredPath: rulesetPath,
+          });
+          if (!eligibility.eligible) {
+            activeState = "filtered_out";
+            activeDetail = eligibility.detail;
+          } else if (optedOut) {
+            activeState = "opt_out";
+            activeDetail = "note has decisions_skip: true";
+          } else if (
+            ruleset.track_body_hash === false &&
+            hasMatchingStamp(frontmatter, rulesetId, ruleset.version, undefined)
+          ) {
+            activeState = "up_to_date";
+          } else {
+            activeState = "match";
+          }
+        }
+      }
+
+      const eligibleCount = options?.includeCounts
+        ? this.getRulesetPreflight(config, rulesetId, 0).eligible
+        : undefined;
+
+      statuses.push({
+        rulesetId,
+        version: ruleset.version,
+        glob: ruleset.glob,
+        activeState,
+        activeDetail,
+        eligibleCount,
+      });
+    }
+
+    return statuses;
   }
 
   async runBulkDryRun(options?: {

@@ -1,0 +1,326 @@
+import { Modal, type App, type TFile } from "obsidian";
+import type { DecisionsConfig } from "../core/types";
+import type { ActiveRulesetState, ActiveRulesetStatus } from "./runner";
+
+export interface RulesetPanelActions {
+  onPreviewActive: (rulesetId: string) => void;
+  onApplyActive: (rulesetId: string) => void;
+  onForcePreviewActive: (rulesetId: string) => void;
+  onOpenBulk: (rulesetId?: string) => void;
+  onOpenRulesetNote: () => void;
+  onValidate: () => void;
+  onOpenSettings: () => void;
+}
+
+export interface RulesetPanelState {
+  rulesetPath: string;
+  activeFile: TFile | null;
+  config: DecisionsConfig | null;
+  errors: string[];
+  statuses: ActiveRulesetStatus[];
+}
+
+function stateBadgeLabel(state: ActiveRulesetState): string {
+  switch (state) {
+    case "match":
+      return "match";
+    case "up_to_date":
+      return "up to date";
+    case "filtered_out":
+      return "filtered";
+    case "opt_out":
+      return "opt-out";
+    case "no_match":
+      return "no match";
+    case "no_file":
+      return "no file";
+  }
+}
+
+function stateBadgeClass(state: ActiveRulesetState): string {
+  switch (state) {
+    case "match":
+      return "decisions-pill is-match";
+    case "up_to_date":
+      return "decisions-pill is-uptodate";
+    case "filtered_out":
+    case "opt_out":
+      return "decisions-pill is-filtered";
+    default:
+      return "decisions-pill is-nomatch";
+  }
+}
+
+export function renderRulesetPanel(
+  container: HTMLElement,
+  state: RulesetPanelState,
+  actions: RulesetPanelActions,
+  closePanel: () => void
+): void {
+  container.empty();
+
+  // Header
+  const header = container.createDiv({ cls: "decisions-popover-header" });
+  header.createSpan({ cls: "decisions-popover-title", text: "Decisions" });
+
+  const headerMeta = state.config
+    ? `${state.activeFile ? state.activeFile.name : "No active note"} · ${state.statuses.length} ${state.statuses.length === 1 ? "rule" : "rules"}`
+    : `${state.errors.length} validation ${state.errors.length === 1 ? "error" : "errors"}`;
+  header.createSpan({
+    cls: `decisions-popover-meta ${state.config ? "" : "is-error"}`,
+    text: headerMeta,
+  });
+
+  // Body
+  const body = container.createDiv({ cls: "decisions-popover-body" });
+
+  if (!state.config) {
+    const errBox = body.createDiv({ cls: "decisions-settings-validation is-invalid" });
+    if (state.errors.length === 0) {
+      errBox.setText(`No valid ruleset found at "${state.rulesetPath}".`);
+    } else {
+      const ul = errBox.createEl("ul");
+      for (const err of state.errors) {
+        ul.createEl("li", { text: err });
+      }
+    }
+  } else if (state.statuses.length === 0) {
+    body.createDiv({
+      cls: "decisions-preview-meta",
+      text: "No rulesets configured yet. Open your ruleset note to add one.",
+    });
+  } else {
+    for (const status of state.statuses) {
+      const card = body.createDiv({ cls: "decisions-ruleset-card" });
+
+      const topRow = card.createDiv({ cls: "decisions-ruleset-top" });
+      const nameGroup = topRow.createDiv({ cls: "decisions-ruleset-name-group" });
+      nameGroup.createSpan({ cls: "decisions-ruleset-id", text: status.rulesetId });
+      nameGroup.createSpan({
+        cls: "decisions-ruleset-version",
+        text: `v${status.version}`,
+      });
+
+      const rightGroup = topRow.createDiv({ cls: "decisions-ruleset-badges" });
+      const pill = rightGroup.createSpan({
+        cls: stateBadgeClass(status.activeState),
+        text: stateBadgeLabel(status.activeState),
+      });
+      if (status.activeDetail) {
+        pill.setAttr("title", status.activeDetail);
+      }
+
+      if (typeof status.eligibleCount === "number") {
+        rightGroup.createSpan({
+          cls: "decisions-ruleset-count",
+          text: `${status.eligibleCount} eligible`,
+        });
+      }
+
+      // Secondary line: glob or exact skip detail
+      const detailText =
+        (status.activeState === "filtered_out" || status.activeState === "opt_out") &&
+        status.activeDetail
+          ? `Skipped: ${status.activeDetail}`
+          : status.glob;
+      card.createDiv({
+        cls: `decisions-ruleset-detail ${
+          status.activeState === "filtered_out" || status.activeState === "opt_out"
+            ? "is-filtered"
+            : ""
+        }`,
+        text: detailText,
+      });
+
+      // Action buttons
+      const rowActions = card.createDiv({ cls: "decisions-ruleset-actions" });
+      const canActOnActive =
+        status.activeState === "match" || status.activeState === "up_to_date";
+
+      const previewBtn = rowActions.createEl("button", { text: "Preview" });
+      previewBtn.disabled = !canActOnActive;
+      if (!canActOnActive && status.activeDetail) {
+        previewBtn.setAttr("title", status.activeDetail);
+      }
+      previewBtn.addEventListener("click", () => {
+        closePanel();
+        actions.onPreviewActive(status.rulesetId);
+      });
+
+      const applyBtn = rowActions.createEl("button", { text: "Apply" });
+      applyBtn.disabled = !canActOnActive;
+      if (!canActOnActive && status.activeDetail) {
+        applyBtn.setAttr("title", status.activeDetail);
+      }
+      applyBtn.addEventListener("click", () => {
+        closePanel();
+        actions.onApplyActive(status.rulesetId);
+      });
+
+      if (status.activeState === "filtered_out" || status.activeState === "opt_out") {
+        const forceBtn = rowActions.createEl("button", {
+          text: "Force preview",
+          cls: "decisions-btn-ghost",
+        });
+        forceBtn.addEventListener("click", () => {
+          closePanel();
+          actions.onForcePreviewActive(status.rulesetId);
+        });
+      }
+
+      const bulkLabel =
+        typeof status.eligibleCount === "number"
+          ? `Bulk (${status.eligibleCount})`
+          : "Bulk";
+      const bulkBtn = rowActions.createEl("button", {
+        text: bulkLabel,
+        cls: "decisions-btn-bulk",
+      });
+      bulkBtn.addEventListener("click", () => {
+        closePanel();
+        actions.onOpenBulk(status.rulesetId);
+      });
+    }
+  }
+
+  // Footer
+  const footer = container.createDiv({ cls: "decisions-popover-footer" });
+
+  const openBtn = footer.createEl("button", { text: "Open ruleset" });
+  openBtn.addEventListener("click", () => {
+    closePanel();
+    actions.onOpenRulesetNote();
+  });
+
+  const validateBtn = footer.createEl("button", {
+    text: state.config ? "Validate" : "Re-validate",
+  });
+  validateBtn.addEventListener("click", () => {
+    closePanel();
+    actions.onValidate();
+  });
+
+  if (state.config && state.statuses.length > 0) {
+    const bulkAllBtn = footer.createEl("button", { text: "Bulk all" });
+    bulkAllBtn.addEventListener("click", () => {
+      closePanel();
+      actions.onOpenBulk(undefined);
+    });
+  }
+
+  const settingsBtn = footer.createEl("button", {
+    text: "Settings",
+    cls: "decisions-btn-ghost",
+  });
+  settingsBtn.addEventListener("click", () => {
+    closePanel();
+    actions.onOpenSettings();
+  });
+}
+
+/**
+ * Floating desktop popover anchored above the status bar element.
+ */
+export class RulesetPopover {
+  private el: HTMLDivElement | null = null;
+  private readonly onKeyDown: (e: KeyboardEvent) => void;
+  private readonly onPointerDown: (e: PointerEvent) => void;
+  private readonly onResize: () => void;
+
+  constructor(
+    private readonly anchorEl: HTMLElement,
+    private readonly state: RulesetPanelState,
+    private readonly actions: RulesetPanelActions,
+    private readonly onDismiss?: () => void
+  ) {
+    this.onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        this.close();
+      }
+    };
+    this.onPointerDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (this.el?.contains(target) || this.anchorEl.contains(target)) {
+        return;
+      }
+      this.close();
+    };
+    this.onResize = () => this.position();
+  }
+
+  open(): void {
+    if (this.el) {
+      return;
+    }
+    const popover = document.body.createDiv({ cls: "decisions-popover" });
+    popover.setAttr("role", "dialog");
+    popover.setAttr("aria-label", "Decisions rulesets");
+    renderRulesetPanel(popover, this.state, this.actions, () => this.close());
+    this.el = popover;
+    this.position();
+
+    window.addEventListener("keydown", this.onKeyDown, true);
+    window.addEventListener("pointerdown", this.onPointerDown, true);
+    window.addEventListener("resize", this.onResize);
+  }
+
+  close(): void {
+    if (!this.el) {
+      return;
+    }
+    window.removeEventListener("keydown", this.onKeyDown, true);
+    window.removeEventListener("pointerdown", this.onPointerDown, true);
+    window.removeEventListener("resize", this.onResize);
+    this.el.remove();
+    this.el = null;
+    this.onDismiss?.();
+  }
+
+  private position(): void {
+    if (!this.el) return;
+    const anchorRect = this.anchorEl.getBoundingClientRect();
+    const popRect = this.el.getBoundingClientRect();
+    const margin = 8;
+
+    let left = anchorRect.right - popRect.width;
+    if (left < margin) {
+      left = margin;
+    }
+    if (left + popRect.width > window.innerWidth - margin) {
+      left = Math.max(margin, window.innerWidth - popRect.width - margin);
+    }
+
+    let top = anchorRect.top - popRect.height - margin;
+    if (top < margin) {
+      top = Math.max(margin, anchorRect.bottom + margin);
+    }
+
+    this.el.style.left = `${Math.round(left)}px`;
+    this.el.style.top = `${Math.round(top)}px`;
+  }
+}
+
+/**
+ * Centered modal wrapper rendering the exact same ruleset panel for the
+ * Command Palette and mobile (where no status bar exists).
+ */
+export class RulesetPickerModal extends Modal {
+  constructor(
+    app: App,
+    private readonly state: RulesetPanelState,
+    private readonly actions: RulesetPanelActions
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    this.modalEl.addClass("decisions-picker-modal");
+    renderRulesetPanel(this.contentEl, this.state, this.actions, () => this.close());
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+  }
+}

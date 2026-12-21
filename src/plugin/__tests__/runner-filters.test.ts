@@ -231,4 +231,99 @@ describe("DecisionsRunner filters", () => {
     });
     expect(bypassed.plans).toHaveLength(1);
   });
+
+  it("computes synchronous zero-read preflight funnel stats", () => {
+    const files = [
+      { file: makeFile("Notes/keep-1.md"), frontmatter: { "file-created": "2026-02-01" } },
+      { file: makeFile("Notes/keep-2.md"), frontmatter: { "file-created": "2026-03-01" } },
+      { file: makeFile("Notes/old.md"), frontmatter: { "file-created": "2024-01-01" } },
+      { file: makeFile("Notes/Books/dune.md"), frontmatter: { "file-created": "2026-02-01" } },
+      {
+        file: makeFile("Notes/skip.md"),
+        frontmatter: { "file-created": "2026-02-01", decisions_skip: true },
+      },
+      { file: makeFile("Other/ignore.md"), frontmatter: { "file-created": "2026-02-01" } },
+    ];
+    const { runner, cachedRead } = makeHarness(files);
+    const config: DecisionsConfig = {
+      rulesets: {
+        backfill: {
+          glob: "Notes/**/*.md",
+          exclude: ["Notes/Books/**"],
+          version: 1,
+          where: { "file-created": { on_or_after: "2026-01-01" } },
+          fields: { flag: { type: "noul", instructions: "Check?" } },
+        },
+      },
+    };
+
+    const stats = runner.getRulesetPreflight(config, "backfill");
+    expect(stats).toEqual({
+      totalGlobMatched: 5,
+      filteredOut: 2,
+      optOut: 1,
+      eligible: 2,
+      samplePaths: ["Notes/keep-1.md", "Notes/keep-2.md"],
+    });
+    expect(cachedRead).not.toHaveBeenCalled();
+  });
+
+  it("reports per-ruleset active file states synchronously with optional vault counts", () => {
+    const okNote = makeFile("Notes/ok.md");
+    const filteredNote = makeFile("Notes/old.md");
+    const skipNote = makeFile("Notes/skip.md");
+    const doneNote = makeFile("Inbox/done.md");
+
+    const { runner, cachedRead } = makeHarness([
+      { file: okNote, frontmatter: { "file-created": "2026-02-01" } },
+      { file: filteredNote, frontmatter: { "file-created": "2024-01-01" } },
+      { file: skipNote, frontmatter: { "file-created": "2026-02-01", decisions_skip: true } },
+      { file: doneNote, frontmatter: { decisions_state: ["inbox@v1"] } },
+    ]);
+    const config: DecisionsConfig = {
+      rulesets: {
+        backfill: {
+          glob: "Notes/**/*.md",
+          version: 1,
+          where: { "file-created": { on_or_after: "2026-01-01" } },
+          fields: { flag: { type: "noul", instructions: "Check?" } },
+        },
+        inbox: {
+          glob: "Inbox/*.md",
+          version: 1,
+          track_body_hash: false,
+          fields: { flag: { type: "noul", instructions: "Inbox?" } },
+        },
+      },
+    };
+
+    const okStatuses = runner.getActiveFileRulesetStatuses(okNote, config, {
+      includeCounts: true,
+    });
+    expect(okStatuses[0]).toMatchObject({
+      rulesetId: "backfill",
+      activeState: "match",
+      eligibleCount: 1,
+    });
+    expect(okStatuses[1]).toMatchObject({
+      rulesetId: "inbox",
+      activeState: "no_match",
+      eligibleCount: 1,
+    });
+
+    const filteredStatuses = runner.getActiveFileRulesetStatuses(filteredNote, config);
+    expect(filteredStatuses[0].activeState).toBe("filtered_out");
+    expect(filteredStatuses[0].activeDetail).toContain("file-created.on_or_after");
+
+    const skipStatuses = runner.getActiveFileRulesetStatuses(skipNote, config);
+    expect(skipStatuses[0].activeState).toBe("opt_out");
+
+    const doneStatuses = runner.getActiveFileRulesetStatuses(doneNote, config);
+    expect(doneStatuses[1].activeState).toBe("up_to_date");
+
+    const noFileStatuses = runner.getActiveFileRulesetStatuses(null, config);
+    expect(noFileStatuses.every((s) => s.activeState === "no_file")).toBe(true);
+
+    expect(cachedRead).not.toHaveBeenCalled();
+  });
 });

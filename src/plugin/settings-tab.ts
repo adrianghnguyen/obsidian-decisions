@@ -84,11 +84,13 @@ export class DecisionsSettingTab extends PluginSettingTab {
           .onChange(async (value) => {
             this.plugin.settings.rulesetPath = value.trim() || "decision-plugin.md";
             await this.plugin.saveSettings();
+            void this.plugin.refreshConfig();
           });
 
         new RulesetFileSuggest(this.app, text.inputEl, async (pickedPath) => {
           this.plugin.settings.rulesetPath = pickedPath;
           await this.plugin.saveSettings();
+          void this.plugin.refreshConfig();
         });
       })
       .addButton((button) =>
@@ -99,6 +101,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
               rulesetInputEl.value = pickedPath;
             }
             await this.plugin.saveSettings();
+            void this.plugin.refreshConfig();
           }).open();
         })
       )
