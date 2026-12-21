@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyOverwriteSelections,
   buildFrontmatterDiff,
+  formatFieldChangeLabel,
+  makeOverwriteKey,
   renderBulkDryRunMarkdownReport,
   summarizeBulkDryRun,
+  summarizeFieldEvaluations,
 } from "../diff";
 import type { EvaluationPlan } from "../types";
 
@@ -15,6 +19,7 @@ function makePlan(overrides?: Partial<EvaluationPlan>): EvaluationPlan {
     fieldEvaluations: [],
     tagEvaluations: [],
     fieldPatches: {},
+    proposedOverwrites: {},
     tagsToAdd: [],
     triageSuggestions: [],
     nextDecisionsState: ["daily-notes@v2:a4f9c12b"],
@@ -102,6 +107,8 @@ describe("diff helpers", () => {
                 type: "choice",
                 status: "apply",
                 proposedValue: "work",
+                wouldChange: true,
+                meetsThreshold: true,
                 probabilityOrConfidence: 0.9,
                 thresholdUsed: 0.85,
               },
@@ -110,6 +117,8 @@ describe("diff helpers", () => {
                 type: "noul",
                 status: "risk_flagged",
                 proposedValue: true,
+                wouldChange: true,
+                meetsThreshold: true,
                 probabilityOrConfidence: 0.25,
                 thresholdUsed: 0.15,
               },
@@ -130,6 +139,8 @@ describe("diff helpers", () => {
                 type: "choice",
                 status: "triage",
                 proposedValue: "work",
+                wouldChange: true,
+                meetsThreshold: false,
                 probabilityOrConfidence: 0.55,
                 thresholdUsed: 0.85,
               },
@@ -171,5 +182,115 @@ describe("diff helpers", () => {
     expect(md).toContain("Daily/note-1.md");
     expect(md).not.toContain("Daily/note-2.md");
     expect(md).toContain("1 additional files omitted from report");
+  });
+
+  it("formats value changes consistently for kept, same, and overwrite rows", () => {
+    expect(
+      formatFieldChangeLabel({
+        field: "mood",
+        type: "score",
+        status: "skip_existing",
+        existingValue: 5,
+        proposedValue: 5,
+        wouldChange: false,
+        meetsThreshold: true,
+        delta: 0,
+        probabilityOrConfidence: 0.9,
+        thresholdUsed: 0.75,
+      })
+    ).toBe("5 (kept · same)");
+
+    expect(
+      formatFieldChangeLabel({
+        field: "life_alignment",
+        type: "score",
+        status: "skip_existing",
+        existingValue: 7,
+        proposedValue: 6,
+        wouldChange: true,
+        meetsThreshold: true,
+        delta: -1,
+        probabilityOrConfidence: 0.84,
+        thresholdUsed: 0.75,
+      })
+    ).toBe("7 → 6 (kept · -1)");
+
+    expect(
+      formatFieldChangeLabel({
+        field: "meditation",
+        type: "noul",
+        status: "skip_existing",
+        existingValue: false,
+        proposedValue: true,
+        wouldChange: true,
+        meetsThreshold: true,
+        probabilityOrConfidence: 0.92,
+        thresholdUsed: 0.75,
+      })
+    ).toBe("false → true (kept)");
+
+    expect(
+      formatFieldChangeLabel({
+        field: "life_alignment",
+        type: "score",
+        status: "apply",
+        existingValue: 7,
+        proposedValue: 6,
+        wouldChange: true,
+        meetsThreshold: true,
+        delta: -1,
+        probabilityOrConfidence: 0.84,
+        thresholdUsed: 0.75,
+      })
+    ).toBe("7 → 6 (-1)");
+  });
+
+  it("preserves nextDecisionsState when rejecting a proposed overwrite on a full ruleset run", () => {
+    const plan = makePlan({
+      rulesetId: "monthly-pulse",
+      fieldPatches: { life_alignment: 6, mood: 4 },
+      fieldEvaluations: [
+        {
+          field: "life_alignment",
+          type: "score",
+          status: "apply",
+          existingValue: 7,
+          proposedValue: 6,
+          wouldChange: true,
+          meetsThreshold: true,
+          delta: -1,
+          probabilityOrConfidence: 0.84,
+          thresholdUsed: 0.75,
+        },
+        {
+          field: "mood",
+          type: "score",
+          status: "apply",
+          existingValue: 5,
+          proposedValue: 4,
+          wouldChange: true,
+          meetsThreshold: true,
+          delta: -1,
+          probabilityOrConfidence: 0.9,
+          thresholdUsed: 0.75,
+        },
+      ],
+      nextDecisionsState: ["monthly-pulse@v2:a4f9c12b"],
+    });
+
+    const selected = new Set([makeOverwriteKey("monthly-pulse", "mood")]);
+    const [adjusted] = applyOverwriteSelections([plan], "overwrite_changed", selected);
+    expect(adjusted.fieldPatches).toEqual({ mood: 4 });
+    expect(adjusted.nextDecisionsState).toEqual(["monthly-pulse@v2:a4f9c12b"]);
+
+    const summary = summarizeFieldEvaluations([plan]);
+    expect(summary).toEqual({
+      evaluated: 2,
+      wouldChange: 2,
+      unchanged: 0,
+      triage: 0,
+      apply: 2,
+      kept: 0,
+    });
   });
 });

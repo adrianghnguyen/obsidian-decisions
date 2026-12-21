@@ -1,6 +1,10 @@
 import { TFile, type App } from "obsidian";
 import { DecisionsClient } from "../core/decisions-client";
-import { buildQuestionsForRuleset, evaluateRulesetResponse } from "../core/evaluator";
+import {
+  buildQuestionsForRuleset,
+  evaluateRulesetResponse,
+  resolveFieldsFilterSet,
+} from "../core/evaluator";
 import { evaluateRulesetEligibility, type FilterSkipReason } from "../core/filter";
 import { matchGlob } from "../core/glob";
 import { parseRulesetDocument } from "../core/ruleset-schema";
@@ -10,7 +14,12 @@ import {
   isNoteSkipped,
   stripFrontmatter,
 } from "../core/state";
-import type { DecisionsConfig, EvaluationPlan, RulesetConfig } from "../core/types";
+import type {
+  DecisionsConfig,
+  EvaluationPlan,
+  ExistingValueMode,
+  RulesetConfig,
+} from "../core/types";
 import { resolveApiKey, type DecisionsPluginSettings } from "./settings";
 import { createObsidianTransport } from "./transport";
 import { applyEvaluationPlan } from "./vault-applier";
@@ -33,6 +42,8 @@ export interface FileEvaluationResult {
   matchedRulesets: string[];
   upToDateRulesets: string[];
   filteredRulesets: FilteredRulesetInfo[];
+  existingMode: ExistingValueMode;
+  fieldsFilter?: string[];
   skippedReason?: "no_match" | "decisions_skip" | "filtered_out" | "up_to_date";
 }
 
@@ -54,7 +65,10 @@ export interface DryRunFileItem {
   plans: EvaluationPlan[];
   fieldUpdateCount: number;
   tagAddCount: number;
+  proposedOverwriteCount: number;
   hasTriageOrRisk: boolean;
+  hasWouldChange: boolean;
+  hasAboveThreshold: boolean;
   hasChanges: boolean;
 }
 
@@ -68,6 +82,8 @@ export interface BulkDryRunProgress {
 
 export interface BulkDryRunResult {
   items: DryRunFileItem[];
+  existingMode: ExistingValueMode;
+  fieldsFilter?: string[];
   totalMatchedVaultFiles: number;
   remainingAfterCap: number;
   skippedUpToDate: number;
@@ -158,11 +174,18 @@ export class DecisionsRunner {
     options?: {
       force?: boolean;
       ignoreFilters?: boolean;
+      respectOptOut?: boolean;
       onlyField?: string;
+      fieldsFilter?: string[];
+      existingMode?: ExistingValueMode;
       rulesetId?: string;
       config?: DecisionsConfig;
     }
   ): Promise<FileEvaluationResult> {
+    const existingMode: ExistingValueMode = options?.existingMode ?? "respect_rules";
+    const fieldsSet = resolveFieldsFilterSet(options?.onlyField, options?.fieldsFilter);
+    const fieldsFilter = fieldsSet ? Array.from(fieldsSet) : undefined;
+
     let config = options?.config;
     if (!config) {
       const loaded = await this.loadConfig();
@@ -184,6 +207,8 @@ export class DecisionsRunner {
         matchedRulesets: [],
         upToDateRulesets: [],
         filteredRulesets: [],
+        existingMode,
+        fieldsFilter,
         skippedReason: "no_match",
       };
     }
@@ -193,13 +218,15 @@ export class DecisionsRunner {
       ...(this.app.metadataCache.getFileCache(file)?.frontmatter ?? {}),
     };
 
-    if (!options?.force && isNoteSkipped(frontmatter)) {
+    if ((options?.respectOptOut || !options?.force) && isNoteSkipped(frontmatter)) {
       return {
         file,
         plans: [],
         matchedRulesets,
         upToDateRulesets: [],
         filteredRulesets: [],
+        existingMode,
+        fieldsFilter,
         skippedReason: "decisions_skip",
       };
     }
@@ -236,6 +263,8 @@ export class DecisionsRunner {
         matchedRulesets,
         upToDateRulesets: [],
         filteredRulesets,
+        existingMode,
+        fieldsFilter,
         skippedReason: "filtered_out",
       };
     }
@@ -251,7 +280,7 @@ export class DecisionsRunner {
       const hashForStamp = ruleset.track_body_hash === false ? undefined : bodyHash;
       if (
         !options?.force &&
-        !options?.onlyField &&
+        !fieldsFilter &&
         hasMatchingStamp(frontmatter, id, ruleset.version, hashForStamp)
       ) {
         upToDateRulesets.push(id);
@@ -267,6 +296,8 @@ export class DecisionsRunner {
         matchedRulesets,
         upToDateRulesets,
         filteredRulesets,
+        existingMode,
+        fieldsFilter,
         skippedReason: "up_to_date",
       };
     }
@@ -289,7 +320,7 @@ export class DecisionsRunner {
     const plans: EvaluationPlan[] = [];
     for (const [rulesetId, ruleset] of pending) {
       const { questions, tagKeyMap } = buildQuestionsForRuleset(ruleset, {
-        onlyField: options?.onlyField,
+        fieldsFilter,
       });
 
       if (Object.keys(questions).length === 0) {
@@ -307,7 +338,8 @@ export class DecisionsRunner {
         response,
         tagKeyMap,
         bodyHash: ruleset.track_body_hash === false ? undefined : bodyHash,
-        onlyField: options?.onlyField,
+        fieldsFilter,
+        existingMode,
       });
 
       plans.push(plan);
@@ -319,6 +351,8 @@ export class DecisionsRunner {
       matchedRulesets,
       upToDateRulesets,
       filteredRulesets,
+      existingMode,
+      fieldsFilter,
     };
   }
 
@@ -526,12 +560,19 @@ export class DecisionsRunner {
   async runBulkDryRun(options?: {
     rulesetId?: string;
     onlyField?: string;
+    fieldsFilter?: string[];
+    existingMode?: ExistingValueMode;
+    respectOptOut?: boolean;
     limit?: number;
     force?: boolean;
     config?: DecisionsConfig;
     signal?: AbortSignal;
     onProgress?: (progress: BulkDryRunProgress) => void;
   }): Promise<BulkDryRunResult> {
+    const existingMode: ExistingValueMode = options?.existingMode ?? "respect_rules";
+    const fieldsSet = resolveFieldsFilterSet(options?.onlyField, options?.fieldsFilter);
+    const fieldsFilter = fieldsSet ? Array.from(fieldsSet) : undefined;
+
     let config = options?.config;
     if (!config) {
       const loaded = await this.loadConfig();
@@ -557,6 +598,8 @@ export class DecisionsRunner {
 
     const result: BulkDryRunResult = {
       items: [],
+      existingMode,
+      fieldsFilter,
       totalMatchedVaultFiles: matchedFiles.length,
       remainingAfterCap: 0,
       skippedUpToDate: 0,
@@ -599,7 +642,7 @@ export class DecisionsRunner {
         ...(this.app.metadataCache.getFileCache(file)?.frontmatter ?? {}),
       };
 
-      if (!options?.force && isNoteSkipped(frontmatterSnapshot)) {
+      if ((options?.respectOptOut || !options?.force) && isNoteSkipped(frontmatterSnapshot)) {
         result.skippedOptOut += 1;
         continue;
       }
@@ -624,7 +667,7 @@ export class DecisionsRunner {
       const content = await this.app.vault.cachedRead(file);
       const bodyHash = await hashBody(content);
       const hasPending = eligibleMatched.some(([id, ruleset]) => {
-        if (options?.force || options?.onlyField) return true;
+        if (options?.force || fieldsFilter) return true;
         const hashForStamp = ruleset.track_body_hash === false ? undefined : bodyHash;
         return !hasMatchingStamp(frontmatterSnapshot, id, ruleset.version, hashForStamp);
       });
@@ -642,7 +685,9 @@ export class DecisionsRunner {
       try {
         const evalResult = await this.evaluateFile(file, {
           force: options?.force,
-          onlyField: options?.onlyField,
+          respectOptOut: options?.respectOptOut,
+          fieldsFilter,
+          existingMode,
           rulesetId: options?.rulesetId,
           config,
         });
@@ -654,12 +699,19 @@ export class DecisionsRunner {
 
         let fieldUpdateCount = 0;
         let tagAddCount = 0;
+        let proposedOverwriteCount = 0;
         let hasTriageOrRisk = false;
+        let hasWouldChange = false;
+        let hasAboveThreshold = false;
         let hasChanges = false;
 
         for (const plan of evalResult.plans) {
           fieldUpdateCount += Object.keys(plan.fieldPatches).length;
           tagAddCount += plan.tagsToAdd.length;
+          proposedOverwriteCount += Object.keys(plan.proposedOverwrites).length;
+          if (plan.tagsToAdd.length > 0) {
+            hasWouldChange = true;
+          }
           if (
             plan.triageSuggestions.length > 0 ||
             plan.fieldEvaluations.some(
@@ -667,6 +719,12 @@ export class DecisionsRunner {
             )
           ) {
             hasTriageOrRisk = true;
+          }
+          for (const ev of plan.fieldEvaluations) {
+            if (ev.wouldChange) hasWouldChange = true;
+            if (ev.meetsThreshold && ev.status !== "triage" && ev.status !== "missing_answer") {
+              hasAboveThreshold = true;
+            }
           }
           if (
             Object.keys(plan.fieldPatches).length > 0 ||
@@ -686,7 +744,10 @@ export class DecisionsRunner {
           plans: evalResult.plans,
           fieldUpdateCount,
           tagAddCount,
+          proposedOverwriteCount,
           hasTriageOrRisk,
+          hasWouldChange,
+          hasAboveThreshold,
           hasChanges,
         });
       } catch (err) {

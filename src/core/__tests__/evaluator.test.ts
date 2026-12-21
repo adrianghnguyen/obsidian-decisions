@@ -2,8 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   buildQuestionsForRuleset,
   evaluateRulesetResponse,
+  isAsymmetricFlagClear,
+  isOverwriteEligibleEvaluation,
   normalizeTagName,
   parseScoreRubricValue,
+  shouldPrecheckOverwrite,
+  valuesEqual,
 } from "../evaluator";
 import type { DecisionsApiResponse, RulesetConfig } from "../types";
 
@@ -193,6 +197,212 @@ describe("evaluator", () => {
     });
 
     expect(plan.fieldPatches).toEqual({ mood: 3 });
+    expect(plan.nextDecisionsState).toBeUndefined();
+  });
+
+  it("computes proposedValue, wouldChange, meetsThreshold, delta, and proposedOverwrites for kept fill_if_empty fields", () => {
+    const { tagKeyMap } = buildQuestionsForRuleset(sampleRuleset);
+    const ruleset: RulesetConfig = {
+      ...sampleRuleset,
+      fields: {
+        ...sampleRuleset.fields,
+        meditation: {
+          type: "noul",
+          write_mode: "fill_if_empty",
+          instructions: "Did user meditate?",
+        },
+      },
+    };
+    const response: DecisionsApiResponse = {
+      answers: {
+        primary_theme: {
+          type: "choice",
+          choice: "learning",
+          probabilities: { work: 0.05, learning: 0.92, personal: 0.03 },
+          confidence: 0.92,
+        },
+        mood: {
+          type: "score",
+          score: 1.9, // index 2 -> "3 - Neutral" -> value 3 (existing 4 -> delta -1)
+          confidence: 0.89,
+        },
+        meditation: {
+          type: "noul",
+          noul: 0.95,
+          confidence: 0.95,
+        },
+        has_blocker: { type: "noul", noul: 0.1, confidence: 0.9 },
+        contains_pii: { type: "noul", noul: 0.02, confidence: 0.98 },
+        __tag__0: { type: "noul", noul: 0.1, confidence: 0.9 },
+        __tag__1: { type: "noul", noul: 0.1, confidence: 0.9 },
+        __tag__2: { type: "noul", noul: 0.1, confidence: 0.9 },
+      },
+    };
+
+    const plan = evaluateRulesetResponse({
+      rulesetId: "daily-notes",
+      ruleset,
+      frontmatter: {
+        primary_theme: "work",
+        mood: 4,
+        meditation: 1, // strict type mismatch against boolean true!
+      },
+      response,
+      tagKeyMap,
+      bodyHash: "abc12345",
+      existingMode: "respect_rules",
+    });
+
+    // Strict equality treats boolean true !== number 1
+    expect(valuesEqual(true, 1)).toBe(false);
+    expect(valuesEqual(4, 4)).toBe(true);
+
+    // None of the fill_if_empty fields enter fieldPatches under respect_rules
+    expect(plan.fieldPatches).toEqual({
+      has_blocker: false,
+      contains_pii: false,
+    });
+    expect(plan.proposedOverwrites).toEqual({
+      primary_theme: "learning",
+      mood: 3,
+      meditation: true,
+    });
+
+    const moodEv = plan.fieldEvaluations.find((e) => e.field === "mood")!;
+    expect(moodEv).toMatchObject({
+      status: "skip_existing",
+      existingValue: 4,
+      proposedValue: 3,
+      wouldChange: true,
+      meetsThreshold: true,
+      delta: -1,
+    });
+    expect(moodEv.detail).toContain("expected=1.90, value=3, conf=0.89");
+
+    const choiceEv = plan.fieldEvaluations.find((e) => e.field === "primary_theme")!;
+    expect(choiceEv).toMatchObject({
+      status: "skip_existing",
+      existingValue: "work",
+      proposedValue: "learning",
+      wouldChange: true,
+      meetsThreshold: true,
+    });
+
+    const medEv = plan.fieldEvaluations.find((e) => e.field === "meditation")!;
+    expect(medEv).toMatchObject({
+      status: "skip_existing",
+      existingValue: 1,
+      proposedValue: true,
+      wouldChange: true,
+      meetsThreshold: true,
+    });
+  });
+
+  it("handles review_overwrites and overwrite_changed without clobbering unchanged or below-threshold values", () => {
+    const { tagKeyMap } = buildQuestionsForRuleset(sampleRuleset);
+    const response: DecisionsApiResponse = {
+      answers: {
+        primary_theme: {
+          type: "choice",
+          choice: "learning",
+          probabilities: { work: 0.35, learning: 0.6, personal: 0.05 },
+          confidence: 0.6, // below threshold 0.85
+        },
+        mood: {
+          type: "score",
+          score: 1.9, // value 3 (existing 4 -> delta -1)
+          confidence: 0.9, // meets threshold
+        },
+        has_blocker: { type: "noul", noul: 0.1, confidence: 0.9 },
+        contains_pii: { type: "noul", noul: 0.05, confidence: 0.95 }, // below flag_above 0.15
+        __tag__0: { type: "noul", noul: 0.1, confidence: 0.9 },
+        __tag__1: { type: "noul", noul: 0.1, confidence: 0.9 },
+        __tag__2: { type: "noul", noul: 0.1, confidence: 0.9 },
+      },
+    };
+
+    const ruleset: RulesetConfig = {
+      ...sampleRuleset,
+      fields: {
+        ...sampleRuleset.fields,
+        contains_pii: {
+          ...sampleRuleset.fields.contains_pii,
+          write_mode: "fill_if_empty",
+        },
+      },
+    };
+
+    const plan = evaluateRulesetResponse({
+      rulesetId: "daily-notes",
+      ruleset,
+      frontmatter: {
+        primary_theme: "work",
+        mood: 4,
+        contains_pii: true, // would flip true -> false below flag_above
+      },
+      response,
+      tagKeyMap,
+      bodyHash: "abc12345",
+      existingMode: "overwrite_changed",
+    });
+
+    // Only eligible changed field (mood) enters fieldPatches; primary_theme is triage and contains_pii stays kept
+    expect(plan.fieldPatches).toEqual({
+      mood: 3,
+      has_blocker: false,
+    });
+    expect(plan.proposedOverwrites).toEqual({});
+    expect(plan.triageSuggestions).toEqual([]); // don't pollute triage_suggestions on overwrite failures
+
+    const moodEv = plan.fieldEvaluations.find((e) => e.field === "mood")!;
+    expect(shouldPrecheckOverwrite(moodEv, "overwrite_changed")).toBe(true);
+    expect(shouldPrecheckOverwrite(moodEv, "review_overwrites")).toBe(false);
+
+    const themeEv = plan.fieldEvaluations.find((e) => e.field === "primary_theme")!;
+    expect(themeEv.status).toBe("triage");
+    expect(themeEv.meetsThreshold).toBe(false);
+    expect(shouldPrecheckOverwrite(themeEv, "overwrite_changed")).toBe(false);
+    expect(isOverwriteEligibleEvaluation(themeEv, "review_overwrites")).toBe(false);
+
+    const piiEv = plan.fieldEvaluations.find((e) => e.field === "contains_pii")!;
+    expect(piiEv.status).toBe("skip_existing");
+    expect(piiEv.proposedValue).toBe(false);
+    expect(piiEv.wouldChange).toBe(true);
+    expect(piiEv.meetsThreshold).toBe(false);
+    expect(isAsymmetricFlagClear(piiEv)).toBe(true);
+    expect(shouldPrecheckOverwrite(piiEv, "overwrite_changed")).toBe(false);
+    expect(isOverwriteEligibleEvaluation(piiEv, "review_overwrites")).toBe(true);
+  });
+
+  it("supports multi-field subset filter and omits tags and full ruleset stamp", () => {
+    const { questions, tagKeyMap } = buildQuestionsForRuleset(sampleRuleset, {
+      fieldsFilter: ["primary_theme", "mood"],
+    });
+    expect(Object.keys(questions)).toEqual(["primary_theme", "mood"]);
+    expect(Object.keys(tagKeyMap)).toEqual([]);
+
+    const plan = evaluateRulesetResponse({
+      rulesetId: "daily-notes",
+      ruleset: sampleRuleset,
+      frontmatter: {},
+      response: {
+        answers: {
+          primary_theme: {
+            type: "choice",
+            choice: "work",
+            probabilities: { work: 0.9, learning: 0.1 },
+            confidence: 0.9,
+          },
+          mood: { type: "score", score: 2.0, confidence: 0.92 },
+        },
+      },
+      tagKeyMap,
+      bodyHash: "12345678",
+      fieldsFilter: ["primary_theme", "mood"],
+    });
+
+    expect(plan.fieldPatches).toEqual({ primary_theme: "work", mood: 3 });
+    expect(plan.tagsToAdd).toEqual([]);
     expect(plan.nextDecisionsState).toBeUndefined();
   });
 });

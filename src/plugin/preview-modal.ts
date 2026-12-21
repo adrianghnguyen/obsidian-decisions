@@ -1,5 +1,15 @@
 import { Modal, Notice, type App } from "obsidian";
-import type { FieldEvaluationStatus } from "../core/types";
+import {
+  applyOverwriteSelections,
+  formatFieldChangeLabel,
+  makeOverwriteKey,
+} from "../core/diff";
+import {
+  isAsymmetricFlagClear,
+  isOverwriteEligibleEvaluation,
+  shouldPrecheckOverwrite,
+} from "../core/evaluator";
+import type { EvaluationPlan, FieldEvaluationStatus } from "../core/types";
 import type { FileEvaluationResult } from "./runner";
 
 function statusLabel(status: FieldEvaluationStatus): string {
@@ -31,24 +41,59 @@ function badgeClass(status: FieldEvaluationStatus): string {
   }
 }
 
+export interface DecisionsPreviewModalOptions {
+  onForcePreview?: () => void;
+  onReevaluateProposals?: () => void;
+}
+
 export class DecisionsPreviewModal extends Modal {
   private readonly result: FileEvaluationResult;
-  private readonly onApply: () => Promise<void>;
+  private readonly onApply: (plans: EvaluationPlan[]) => Promise<void>;
   private readonly onForcePreview?: () => void;
+  private readonly onReevaluateProposals?: () => void;
+  private readonly checkedOverwrites = new Set<string>();
 
   constructor(
     app: App,
     result: FileEvaluationResult,
-    onApply: () => Promise<void>,
-    onForcePreview?: () => void
+    onApply: (plans: EvaluationPlan[]) => Promise<void>,
+    options?: DecisionsPreviewModalOptions
   ) {
     super(app);
     this.result = result;
     this.onApply = onApply;
-    this.onForcePreview = onForcePreview;
+    this.onForcePreview = options?.onForcePreview;
+    this.onReevaluateProposals = options?.onReevaluateProposals;
+
+    for (const plan of result.plans) {
+      for (const ev of plan.fieldEvaluations) {
+        if (shouldPrecheckOverwrite(ev, result.existingMode)) {
+          this.checkedOverwrites.add(makeOverwriteKey(plan.rulesetId, ev.field));
+        }
+      }
+    }
+  }
+
+  private countSelectedOverwrites(): number {
+    let count = 0;
+    for (const plan of this.result.plans) {
+      for (const ev of plan.fieldEvaluations) {
+        if (
+          isOverwriteEligibleEvaluation(ev, this.result.existingMode) &&
+          this.checkedOverwrites.has(makeOverwriteKey(plan.rulesetId, ev.field))
+        ) {
+          count += 1;
+        }
+      }
+    }
+    return count;
   }
 
   onOpen(): void {
+    this.render();
+  }
+
+  private render(): void {
     const { contentEl, modalEl } = this;
     modalEl.addClass("decisions-preview-modal");
     contentEl.empty();
@@ -111,13 +156,38 @@ export class DecisionsPreviewModal extends Modal {
           const row = tbody.createEl("tr");
           row.createEl("td", { text: ev.field });
 
-          const valueText =
-            ev.status === "skip_existing"
-              ? `${String(ev.existingValue)} (kept)`
-              : ev.proposedValue !== undefined
-                ? String(ev.proposedValue)
-                : "—";
-          row.createEl("td", { text: valueText });
+          const overwriteSelectable = isOverwriteEligibleEvaluation(
+            ev,
+            this.result.existingMode
+          );
+          const valueCell = row.createEl("td");
+          const valueText = formatFieldChangeLabel(ev, { overwriteSelectable });
+
+          if (overwriteSelectable) {
+            const key = makeOverwriteKey(plan.rulesetId, ev.field);
+            const labelEl = valueCell.createEl("label", {
+              cls: "decisions-overwrite-label",
+            });
+            const checkbox = labelEl.createEl("input", { type: "checkbox" });
+            checkbox.checked = this.checkedOverwrites.has(key);
+            checkbox.addEventListener("change", () => {
+              if (checkbox.checked) {
+                this.checkedOverwrites.add(key);
+              } else {
+                this.checkedOverwrites.delete(key);
+              }
+              this.render();
+            });
+            labelEl.createSpan({ text: valueText });
+            if (isAsymmetricFlagClear(ev)) {
+              labelEl.createSpan({
+                cls: "decisions-preview-meta",
+                text: " (manual clear)",
+              });
+            }
+          } else {
+            valueCell.setText(valueText);
+          }
 
           const probCell = row.createEl("td");
           probCell.createDiv({
@@ -155,7 +225,25 @@ export class DecisionsPreviewModal extends Modal {
       }
     }
 
+    const overwriteCount = this.countSelectedOverwrites();
+    if (overwriteCount > 0) {
+      contentEl.createDiv({
+        cls: "decisions-warning-box",
+        text: `This will overwrite ${overwriteCount} existing frontmatter ${overwriteCount === 1 ? "value" : "values"}.`,
+      });
+    }
+
     const footer = contentEl.createDiv({ cls: "decisions-preview-footer" });
+    if (this.onReevaluateProposals) {
+      const proposalBtn = footer.createEl("button", {
+        text: "Re-evaluate showing proposals",
+        cls: "decisions-btn-ghost",
+      });
+      proposalBtn.addEventListener("click", () => {
+        this.close();
+        this.onReevaluateProposals?.();
+      });
+    }
     if (
       this.onForcePreview &&
       (this.result.skippedReason === "up_to_date" ||
@@ -179,7 +267,12 @@ export class DecisionsPreviewModal extends Modal {
     applyBtn.addEventListener("click", async () => {
       applyBtn.disabled = true;
       try {
-        await this.onApply();
+        const plansToApply = applyOverwriteSelections(
+          this.result.plans,
+          this.result.existingMode,
+          this.checkedOverwrites
+        );
+        await this.onApply(plansToApply);
         new Notice(`Decisions applied to ${this.result.file.basename}`);
         this.close();
       } catch (err) {

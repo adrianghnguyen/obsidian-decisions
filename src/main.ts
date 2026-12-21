@@ -405,28 +405,50 @@ export default class DecisionsPlugin extends Plugin {
 
   private async previewActiveFile(
     file: TFile,
-    options?: { rulesetId?: string; force?: boolean; ignoreFilters?: boolean }
+    options?: {
+      rulesetId?: string;
+      force?: boolean;
+      ignoreFilters?: boolean;
+      existingMode?: "respect_rules" | "review_overwrites" | "overwrite_changed";
+    }
   ): Promise<void> {
     this.setJobStatus(`evaluating ${file.basename}...`);
     try {
       const result = await this.runner.evaluateFile(file, options);
       this.setJobStatus(null);
+      const isAlreadyShowingProposals =
+        options?.existingMode === "review_overwrites" ||
+        options?.existingMode === "overwrite_changed";
       new DecisionsPreviewModal(
         this.app,
         result,
-        async () => {
-          await this.runner.applyPlans(file, result.plans);
+        async (plansToApply) => {
+          await this.runner.applyPlans(file, plansToApply);
           this.updateStatusBar();
         },
-        options?.force && options?.ignoreFilters
-          ? undefined
-          : () => {
-              void this.previewActiveFile(file, {
-                rulesetId: options?.rulesetId,
-                force: true,
-                ignoreFilters: true,
-              });
-            }
+        {
+          onForcePreview:
+            options?.force && options?.ignoreFilters
+              ? undefined
+              : () => {
+                  void this.previewActiveFile(file, {
+                    rulesetId: options?.rulesetId,
+                    force: true,
+                    ignoreFilters: true,
+                    existingMode: options?.existingMode,
+                  });
+                },
+          onReevaluateProposals: isAlreadyShowingProposals
+            ? undefined
+            : () => {
+                void this.previewActiveFile(file, {
+                  rulesetId: options?.rulesetId,
+                  force: true,
+                  ignoreFilters: options?.ignoreFilters,
+                  existingMode: "review_overwrites",
+                });
+              },
+        }
       ).open();
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

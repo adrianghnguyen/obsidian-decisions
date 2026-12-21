@@ -1,6 +1,20 @@
-import { normalizeTagName } from "./evaluator";
+import {
+  isNonEmptyValue,
+  isOverwriteEligibleEvaluation,
+  normalizeTagName,
+  valuesEqual,
+} from "./evaluator";
 import { DECISIONS_STATE_KEY, upsertStateStamp } from "./state";
-import type { EvaluationPlan } from "./types";
+import type { EvaluationPlan, ExistingValueMode, FieldEvaluation } from "./types";
+
+export interface FieldSummaryStats {
+  evaluated: number;
+  wouldChange: number;
+  unchanged: number;
+  triage: number;
+  apply: number;
+  kept: number;
+}
 
 export interface DiffLine {
   kind: "context" | "add" | "remove";
@@ -53,15 +67,6 @@ function formatScalar(value: unknown): string {
     return JSON.stringify(value);
   }
   return String(value);
-}
-
-function valuesEqual(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (Array.isArray(a) && Array.isArray(b)) {
-    if (a.length !== b.length) return false;
-    return a.every((item, idx) => Object.is(item, b[idx]));
-  }
-  return false;
 }
 
 /**
@@ -328,4 +333,124 @@ export function renderBulkDryRunMarkdownReport(
   }
 
   return lines.join("\n");
+}
+
+export function formatScoreDelta(delta: number): string {
+  return delta > 0 ? `+${delta}` : String(delta);
+}
+
+export function formatFieldChangeLabel(
+  ev: FieldEvaluation,
+  options?: { overwriteSelectable?: boolean }
+): string {
+  const hasExisting = isNonEmptyValue(ev.existingValue);
+  const existingStr = ev.existingValue !== undefined ? String(ev.existingValue) : "—";
+  const proposedStr = ev.proposedValue !== undefined ? String(ev.proposedValue) : "—";
+  const deltaStr = ev.delta !== undefined ? formatScoreDelta(ev.delta) : undefined;
+
+  if (ev.status === "missing_answer") {
+    return hasExisting ? `${existingStr} (kept)` : "—";
+  }
+
+  if (hasExisting && !ev.wouldChange) {
+    return `${existingStr} (kept · same)`;
+  }
+
+  if (ev.status === "skip_existing" && ev.wouldChange) {
+    if (options?.overwriteSelectable) {
+      return deltaStr !== undefined
+        ? `${existingStr} → ${proposedStr} (${deltaStr})`
+        : `${existingStr} → ${proposedStr}`;
+    }
+    return deltaStr !== undefined
+      ? `${existingStr} → ${proposedStr} (kept · ${deltaStr})`
+      : `${existingStr} → ${proposedStr} (kept)`;
+  }
+
+  if (hasExisting && ev.wouldChange) {
+    return deltaStr !== undefined
+      ? `${existingStr} → ${proposedStr} (${deltaStr})`
+      : `${existingStr} → ${proposedStr}`;
+  }
+
+  return proposedStr;
+}
+
+export function summarizeFieldEvaluations(
+  plans: EvaluationPlan[]
+): FieldSummaryStats {
+  let evaluated = 0;
+  let wouldChange = 0;
+  let unchanged = 0;
+  let triage = 0;
+  let apply = 0;
+  let kept = 0;
+
+  for (const plan of plans) {
+    for (const ev of plan.fieldEvaluations) {
+      evaluated += 1;
+      if (ev.wouldChange) {
+        wouldChange += 1;
+      } else {
+        unchanged += 1;
+      }
+      if (ev.status === "triage") {
+        triage += 1;
+      } else if (ev.status === "apply" || ev.status === "risk_flagged") {
+        apply += 1;
+      } else if (ev.status === "skip_existing") {
+        kept += 1;
+      }
+    }
+  }
+
+  return { evaluated, wouldChange, unchanged, triage, apply, kept };
+}
+
+export function makeOverwriteKey(rulesetId: string, fieldName: string): string {
+  return `${rulesetId}::${fieldName}`;
+}
+
+/**
+ * Produces shallow-cloned EvaluationPlans where eligible overwrite fields are
+ * included in `fieldPatches` if and only if their `rulesetId::fieldName` key is
+ * present in `checkedOverwriteKeys`. `nextDecisionsState` is preserved verbatim
+ * so full-ruleset runs advance their stamp even when the user rejects an overwrite.
+ */
+export function applyOverwriteSelections(
+  plans: EvaluationPlan[],
+  existingMode: ExistingValueMode,
+  checkedOverwriteKeys: Set<string>
+): EvaluationPlan[] {
+  if (existingMode === "respect_rules") {
+    return plans;
+  }
+
+  return plans.map((plan) => {
+    const nextPatches: Record<string, unknown> = { ...plan.fieldPatches };
+    const nextTriage = [...plan.triageSuggestions];
+
+    for (const ev of plan.fieldEvaluations) {
+      if (!isOverwriteEligibleEvaluation(ev, existingMode)) {
+        continue;
+      }
+      const key = makeOverwriteKey(plan.rulesetId, ev.field);
+      if (checkedOverwriteKeys.has(key)) {
+        nextPatches[ev.field] = ev.proposedValue;
+      } else {
+        delete nextPatches[ev.field];
+        // If a risk_flagged overwrite is unchecked, don't emit its risk triage suggestion
+        if (ev.status === "risk_flagged" && ev.triageMessage) {
+          const idx = nextTriage.indexOf(ev.triageMessage);
+          if (idx >= 0) nextTriage.splice(idx, 1);
+        }
+      }
+    }
+
+    return {
+      ...plan,
+      fieldPatches: nextPatches,
+      triageSuggestions: nextTriage,
+    };
+  });
 }

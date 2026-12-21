@@ -1,10 +1,18 @@
 import { Modal, Notice, Setting, type App } from "obsidian";
 import {
+  applyOverwriteSelections,
   buildFrontmatterDiff,
+  formatFieldChangeLabel,
+  makeOverwriteKey,
   renderBulkDryRunMarkdownReport,
   summarizeBulkDryRun,
 } from "../core/diff";
-import type { DecisionsConfig } from "../core/types";
+import {
+  isAsymmetricFlagClear,
+  isOverwriteEligibleEvaluation,
+  shouldPrecheckOverwrite,
+} from "../core/evaluator";
+import type { DecisionsConfig, ExistingValueMode } from "../core/types";
 import type {
   BulkDryRunResult,
   DecisionsRunner,
@@ -19,6 +27,7 @@ export interface BulkRunOptions {
   onlyField?: string;
   limit: number; // 0 = uncapped
   force: boolean;
+  existingMode: ExistingValueMode;
 }
 
 function formatTimestampForFilename(date: Date): string {
@@ -39,6 +48,7 @@ export class BulkRunConfigModal extends Modal {
   private selectedField = "";
   private selectedLimit: number;
   private force = false;
+  private existingMode: ExistingValueMode = "respect_rules";
 
   constructor(
     app: App,
@@ -165,12 +175,28 @@ export class BulkRunConfigModal extends Modal {
 
     new Setting(contentEl)
       .setName("Force re-run")
-      .setDesc("Ignore stamps and cooldown (path/frontmatter filters stay active).")
+      .setDesc("Ignore stamps and cooldown only (does not overwrite existing YAML values).")
       .addToggle((toggle) =>
         toggle.setValue(this.force).onChange((value) => {
           this.force = value;
         })
       );
+
+    new Setting(contentEl)
+      .setName("Existing values")
+      .setDesc(
+        "Per-run handling for fill_if_empty fields that already have a value. Resets to Respect YAML rules on every open."
+      )
+      .addDropdown((dropdown) => {
+        dropdown
+          .addOption("respect_rules", "Respect YAML rules")
+          .addOption("review_overwrites", "Review overwrites (unchecked)")
+          .addOption("overwrite_changed", "Overwrite changed (pre-checked)")
+          .setValue(this.existingMode)
+          .onChange((value) => {
+            this.existingMode = value as ExistingValueMode;
+          });
+      });
 
     if (this.selectedLimit === 0 && preflight.eligible > UNCAPPED_WARNING_THRESHOLD) {
       contentEl.createDiv({
@@ -194,6 +220,7 @@ export class BulkRunConfigModal extends Modal {
         onlyField: this.selectedField || undefined,
         limit: this.selectedLimit,
         force: this.force,
+        existingMode: this.existingMode,
       };
       this.close();
       this.onStart(opts);
@@ -260,6 +287,7 @@ export class BulkDryRunProgressModal extends Modal {
         onlyField: this.options.onlyField,
         limit: this.options.limit,
         force: this.options.force,
+        existingMode: this.options.existingMode,
         config: this.config,
         signal: this.abortController.signal,
         onProgress: (p) => {
@@ -298,14 +326,15 @@ export class BulkDryRunProgressModal extends Modal {
   }
 }
 
-type ReviewFilter = "all" | "flagged";
-
 export class BulkReviewModal extends Modal {
   private readonly runner: DecisionsRunner;
   private readonly result: BulkDryRunResult;
   private readonly selectedPaths = new Set<string>();
+  private readonly checkedOverwrites = new Map<string, Set<string>>();
   private readonly expandedPaths = new Set<string>();
-  private filter: ReviewFilter = "all";
+  private changedOnly = false;
+  private aboveThresholdOnly = false;
+  private flaggedOnly = false;
   private page = 0;
 
   constructor(app: App, runner: DecisionsRunner, result: BulkDryRunResult) {
@@ -316,14 +345,63 @@ export class BulkReviewModal extends Modal {
       if (item.hasChanges) {
         this.selectedPaths.add(item.path);
       }
+      const overwriteSet = new Set<string>();
+      for (const plan of item.plans) {
+        for (const ev of plan.fieldEvaluations) {
+          if (shouldPrecheckOverwrite(ev, result.existingMode)) {
+            overwriteSet.add(makeOverwriteKey(plan.rulesetId, ev.field));
+          }
+        }
+      }
+      this.checkedOverwrites.set(item.path, overwriteSet);
     }
   }
 
-  private getFilteredItems(): DryRunFileItem[] {
-    if (this.filter === "flagged") {
-      return this.result.items.filter((item) => item.hasTriageOrRisk);
+  private getOverwriteSet(path: string): Set<string> {
+    let set = this.checkedOverwrites.get(path);
+    if (!set) {
+      set = new Set<string>();
+      this.checkedOverwrites.set(path, set);
     }
-    return this.result.items;
+    return set;
+  }
+
+  private getFilteredItems(): DryRunFileItem[] {
+    return this.result.items.filter((item) => {
+      if (this.changedOnly && !item.hasWouldChange) return false;
+      if (this.aboveThresholdOnly && !item.hasAboveThreshold) return false;
+      if (this.flaggedOnly && !item.hasTriageOrRisk) return false;
+      return true;
+    });
+  }
+
+  private getAdjustedItem(item: DryRunFileItem): DryRunFileItem {
+    const overwriteSet = this.getOverwriteSet(item.path);
+    const adjustedPlans = applyOverwriteSelections(
+      item.plans,
+      this.result.existingMode,
+      overwriteSet
+    );
+    return { ...item, plans: adjustedPlans };
+  }
+
+  private countSelectedOverwrites(): number {
+    let total = 0;
+    for (const item of this.result.items) {
+      if (!this.selectedPaths.has(item.path)) continue;
+      const overwriteSet = this.getOverwriteSet(item.path);
+      for (const plan of item.plans) {
+        for (const ev of plan.fieldEvaluations) {
+          if (
+            isOverwriteEligibleEvaluation(ev, this.result.existingMode) &&
+            overwriteSet.has(makeOverwriteKey(plan.rulesetId, ev.field))
+          ) {
+            total += 1;
+          }
+        }
+      }
+    }
+    return total;
   }
 
   onOpen(): void {
@@ -336,6 +414,9 @@ export class BulkReviewModal extends Modal {
     contentEl.empty();
 
     const stats = summarizeBulkDryRun(this.result.items);
+    const evaluatedCount = this.result.items.length;
+    const wouldChangeCount = this.result.items.filter((i) => i.hasWouldChange).length;
+    const unchangedCount = evaluatedCount - wouldChangeCount;
     const flaggedCount = this.result.items.filter((i) => i.hasTriageOrRisk).length;
 
     contentEl.createEl("h2", {
@@ -344,14 +425,22 @@ export class BulkReviewModal extends Modal {
         : "Decisions dry-run review",
     });
 
-    // Summary bar
+    // Summary strip
     const summaryBar = contentEl.createDiv({ cls: "decisions-summary-bar" });
-    summaryBar.createSpan({
+    summaryBar.createDiv({
       text:
-        `${stats.filesToModify} files to modify · ` +
-        `${stats.totalFieldUpdates} field updates · ` +
-        `${stats.totalTagsToAdd} tags · ` +
+        `${evaluatedCount} evaluated · ` +
+        `${wouldChangeCount} would change · ` +
+        `${unchangedCount} unchanged · ` +
         `${stats.filesWithTriage} triage · ` +
+        `${this.result.errors.length} errors`,
+    });
+    summaryBar.createDiv({
+      cls: "decisions-preview-meta",
+      text:
+        `${stats.filesToModify} to update · ` +
+        `${stats.totalFieldUpdates} field writes · ` +
+        `${stats.totalTagsToAdd} tags · ` +
         `${stats.filesWithRiskFlags} risk flags · ` +
         `${stats.totalInputTokens} input tokens`,
     });
@@ -392,26 +481,36 @@ export class BulkReviewModal extends Modal {
       }
     }
 
-    // Toolbar: filter + select all/none
+    // Toolbar: quick filter toggles + select all/clear visible
     const toolbar = contentEl.createDiv({ cls: "decisions-toolbar" });
     const filterGroup = toolbar.createDiv({ cls: "decisions-filter-group" });
 
-    const allBtn = filterGroup.createEl("button", {
-      text: `All Touched (${this.result.items.length})`,
-      cls: this.filter === "all" ? "mod-cta" : "",
+    const changedBtn = filterGroup.createEl("button", {
+      text: `Changed only (${wouldChangeCount})`,
+      cls: this.changedOnly ? "mod-cta" : "",
     });
-    allBtn.addEventListener("click", () => {
-      this.filter = "all";
+    changedBtn.addEventListener("click", () => {
+      this.changedOnly = !this.changedOnly;
+      this.page = 0;
+      this.render();
+    });
+
+    const thresholdBtn = filterGroup.createEl("button", {
+      text: "Above threshold only",
+      cls: this.aboveThresholdOnly ? "mod-cta" : "",
+    });
+    thresholdBtn.addEventListener("click", () => {
+      this.aboveThresholdOnly = !this.aboveThresholdOnly;
       this.page = 0;
       this.render();
     });
 
     const flaggedBtn = filterGroup.createEl("button", {
       text: `Triage / Risk (${flaggedCount})`,
-      cls: this.filter === "flagged" ? "mod-cta" : "",
+      cls: this.flaggedOnly ? "mod-cta" : "",
     });
     flaggedBtn.addEventListener("click", () => {
-      this.filter = "flagged";
+      this.flaggedOnly = !this.flaggedOnly;
       this.page = 0;
       this.render();
     });
@@ -419,18 +518,33 @@ export class BulkReviewModal extends Modal {
     const selectGroup = toolbar.createDiv({ cls: "decisions-filter-group" });
     const filtered = this.getFilteredItems();
 
-    const selectAllBtn = selectGroup.createEl("button", { text: "Select all" });
+    const selectAllBtn = selectGroup.createEl("button", { text: "Select all visible" });
     selectAllBtn.addEventListener("click", () => {
       for (const item of filtered) {
         this.selectedPaths.add(item.path);
+        if (this.result.existingMode !== "respect_rules") {
+          const overwriteSet = this.getOverwriteSet(item.path);
+          for (const plan of item.plans) {
+            for (const ev of plan.fieldEvaluations) {
+              if (
+                isOverwriteEligibleEvaluation(ev, this.result.existingMode) &&
+                ev.meetsThreshold &&
+                !isAsymmetricFlagClear(ev)
+              ) {
+                overwriteSet.add(makeOverwriteKey(plan.rulesetId, ev.field));
+              }
+            }
+          }
+        }
       }
       this.render();
     });
 
-    const selectNoneBtn = selectGroup.createEl("button", { text: "Select none" });
-    selectNoneBtn.addEventListener("click", () => {
+    const clearVisibleBtn = selectGroup.createEl("button", { text: "Clear visible" });
+    clearVisibleBtn.addEventListener("click", () => {
       for (const item of filtered) {
         this.selectedPaths.delete(item.path);
+        this.getOverwriteSet(item.path).clear();
       }
       this.render();
     });
@@ -477,6 +591,14 @@ export class BulkReviewModal extends Modal {
       });
     }
 
+    const overwriteCount = this.countSelectedOverwrites();
+    if (overwriteCount > 0) {
+      contentEl.createDiv({
+        cls: "decisions-warning-box",
+        text: `This will overwrite ${overwriteCount} existing frontmatter ${overwriteCount === 1 ? "value" : "values"}.`,
+      });
+    }
+
     // Footer actions
     const footer = contentEl.createDiv({ cls: "decisions-preview-footer" });
 
@@ -485,7 +607,9 @@ export class BulkReviewModal extends Modal {
     exportBtn.addEventListener("click", async () => {
       try {
         const name = `Decisions Dry Run ${formatTimestampForFilename(new Date())}.md`;
-        const markdown = renderBulkDryRunMarkdownReport(this.result.items, stats, {
+        const adjustedItems = this.result.items.map((item) => this.getAdjustedItem(item));
+        const adjustedStats = summarizeBulkDryRun(adjustedItems);
+        const markdown = renderBulkDryRunMarkdownReport(adjustedItems, adjustedStats, {
           remainingAfterCap: this.result.remainingAfterCap,
         });
         await this.app.vault.create(name, markdown);
@@ -506,9 +630,9 @@ export class BulkReviewModal extends Modal {
     });
     applyBtn.disabled = this.selectedPaths.size === 0;
     applyBtn.addEventListener("click", async () => {
-      const approved = this.result.items.filter((item) =>
-        this.selectedPaths.has(item.path)
-      );
+      const approved = this.result.items
+        .filter((item) => this.selectedPaths.has(item.path))
+        .map((item) => this.getAdjustedItem(item));
       if (approved.length === 0) return;
 
       applyBtn.disabled = true;
@@ -564,12 +688,22 @@ export class BulkReviewModal extends Modal {
       text: item.path,
     });
 
+    const overwriteSet = this.getOverwriteSet(item.path);
+    const adjustedItem = this.getAdjustedItem(item);
+    let adjustedFieldWrites = 0;
+    for (const p of adjustedItem.plans) {
+      adjustedFieldWrites += Object.keys(p.fieldPatches).length;
+    }
+
     const deltaParts: string[] = [];
-    if (item.fieldUpdateCount > 0) {
-      deltaParts.push(`+${item.fieldUpdateCount} field${item.fieldUpdateCount === 1 ? "" : "s"}`);
+    if (adjustedFieldWrites > 0) {
+      deltaParts.push(`+${adjustedFieldWrites} field${adjustedFieldWrites === 1 ? "" : "s"}`);
     }
     if (item.tagAddCount > 0) {
       deltaParts.push(`+${item.tagAddCount} tag${item.tagAddCount === 1 ? "" : "s"}`);
+    }
+    if (item.proposedOverwriteCount > 0 && this.result.existingMode === "respect_rules") {
+      deltaParts.push(`${item.proposedOverwriteCount} differs (kept)`);
     }
     if (deltaParts.length === 0) {
       deltaParts.push("stamp only");
@@ -586,10 +720,64 @@ export class BulkReviewModal extends Modal {
       });
     }
 
+    // Inline per-field overwrite checkboxes (when in review_overwrites or overwrite_changed)
+    if (this.result.existingMode !== "respect_rules") {
+      const overwriteRows: Array<{
+        rulesetId: string;
+        ev: DryRunFileItem["plans"][number]["fieldEvaluations"][number];
+      }> = [];
+      for (const plan of item.plans) {
+        for (const ev of plan.fieldEvaluations) {
+          if (!isOverwriteEligibleEvaluation(ev, this.result.existingMode)) continue;
+          if (this.aboveThresholdOnly && !ev.meetsThreshold) continue;
+          overwriteRows.push({ rulesetId: plan.rulesetId, ev });
+        }
+      }
+
+      if (overwriteRows.length > 0) {
+        const overwriteList = row.createDiv({ cls: "decisions-overwrite-list" });
+        for (const { rulesetId, ev } of overwriteRows) {
+          const key = makeOverwriteKey(rulesetId, ev.field);
+          const label = overwriteList.createEl("label", {
+            cls: "decisions-overwrite-label",
+          });
+          const fieldCb = label.createEl("input", { type: "checkbox" });
+          fieldCb.checked = overwriteSet.has(key);
+          fieldCb.addEventListener("change", () => {
+            if (fieldCb.checked) {
+              overwriteSet.add(key);
+              this.selectedPaths.add(item.path);
+            } else {
+              overwriteSet.delete(key);
+            }
+            this.render();
+          });
+          label.createEl("code", { text: ev.field });
+          label.createSpan({
+            text: `: ${formatFieldChangeLabel(ev, { overwriteSelectable: true })}`,
+          });
+          if (isAsymmetricFlagClear(ev)) {
+            label.createSpan({
+              cls: "decisions-preview-meta",
+              text: " (manual clear)",
+            });
+          } else if (ev.detail) {
+            label.createSpan({
+              cls: "decisions-preview-meta",
+              text: ` · ${ev.detail}`,
+            });
+          }
+        }
+      }
+    }
+
     const diffHost = row.createDiv({ cls: "decisions-diff-host" });
     const mountDiff = (): void => {
       diffHost.empty();
-      const diffLines = buildFrontmatterDiff(item.frontmatterSnapshot, item.plans);
+      const diffLines = buildFrontmatterDiff(
+        item.frontmatterSnapshot,
+        adjustedItem.plans
+      );
       const block = diffHost.createDiv({ cls: "decisions-diff-block" });
       if (diffLines.length === 0) {
         block.createDiv({

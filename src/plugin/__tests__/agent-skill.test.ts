@@ -66,6 +66,7 @@ describe("agent-skill", () => {
       "decisions:help",
       "decisions:validate",
       "decisions:dry-run",
+      "decisions:apply",
       "decisions:install-skill",
     ]);
   });

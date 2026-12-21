@@ -99,13 +99,35 @@ obsidian vault="<VaultName>" decisions:help format=json
 obsidian vault="<VaultName>" decisions:validate format=text
 obsidian vault="<VaultName>" decisions:validate format=json
 
-# Run a single-note dry run (returns calibrated probabilities + unified diff, writes nothing)
+# Run a single-note dry run (returns calibrated probabilities, proposed overwrites, summary, + unified diff, writes nothing)
 obsidian vault="<VaultName>" decisions:dry-run path="Daily Notes/2026-12-20.md" format=text
-obsidian vault="<VaultName>" decisions:dry-run path="Daily Notes/2026-12-20.md" force=true format=json
+obsidian vault="<VaultName>" decisions:dry-run path="Daily Notes/2026-12-20.md" force=true fields=mood,primary_theme existing=respect_rules changed_only=true format=json
+obsidian vault="<VaultName>" decisions:dry-run path="Daily Notes/2026-12-20.md" force=true existing=overwrite_changed format=json
+
+# Apply evaluations with safety guards (confirm=true required for ruleset=... or existing=overwrite_changed)
+obsidian vault="<VaultName>" decisions:apply path="Daily Notes/2026-12-20.md" format=json
+obsidian vault="<VaultName>" decisions:apply ruleset="daily-notes" fields=mood existing=overwrite_changed limit=20 confirm=true format=json
 
 # Install or refresh this skill at .agents/skills/obsidian-decisions/SKILL.md
 obsidian vault="<VaultName>" decisions:install-skill
 ```
+
+### `decisions:dry-run` Flags & JSON Additions
+
+- `fields=a,b` — comma-separated subset of field IDs (does not advance the full ruleset stamp).
+- `existing=respect_rules` (default) — honors YAML `write_mode`, excludes `fill_if_empty` existing values from `fieldPatches` / `diff`, and still populates `proposedValue`, `wouldChange`, `meetsThreshold`, `delta`, and `proposedOverwrites`.
+- `existing=review_overwrites` or `overwrite_changed` — includes eligible changed values (`meetsThreshold && wouldChange`) in `fieldPatches` / `diff` for preview.
+- `changed_only=true` — filters text output and `fieldEvaluations` listing to fields where `wouldChange === true`.
+- JSON adds: `existingMode`, `fieldsFilter`, `summary` (`evaluated`, `wouldChange`, `unchanged`, `triage`, `apply`, `kept`), `plans[].proposedOverwrites`, and per-field `wouldChange`, `meetsThreshold`, `delta`.
+
+### `decisions:apply` Safety Guards
+
+- Requires exactly one of `path="<note.md>"` or `ruleset="<id>"`.
+- `existing` accepts `respect_rules` (default) or `overwrite_changed`.
+- Requires `confirm=true` when `existing=overwrite_changed` or when targeting multiple notes via `ruleset=...`; otherwise prints the dry-run summary + diff without writing.
+- Default `limit=20` on `ruleset=...` runs (`limit=0` for uncapped).
+- Always skips notes with `decisions_skip: true`, even when `force=true`.
+- Never writes fields that fail `meetsThreshold` (and does not pollute `triage_suggestions` on overwrite failures).
 
 ## Recommended Workflow for Agents
 

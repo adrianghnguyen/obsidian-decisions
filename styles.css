@@ -487,3 +487,34 @@
   overflow-y: auto;
   font-family: var(--font-monospace);
 }
+
+/* Selective overwrite controls */
+
+.decisions-overwrite-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 2px 28px;
+  font-size: var(--font-ui-smaller);
+}
+
+.decisions-overwrite-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.decisions-overwrite-label input[type="checkbox"] {
+  margin: 0;
+}
+
+.decisions-summary-bar .decisions-preview-meta {
+  margin-top: 4px;
+  margin-bottom: 0;
+  font-weight: var(--font-normal);
+}
+
+.decisions-preview-footer .decisions-btn-ghost {
+  margin-right: auto;
+}

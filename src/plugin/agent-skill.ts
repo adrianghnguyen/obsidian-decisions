@@ -16,9 +16,17 @@ export const DECISIONS_CLI_COMMANDS = [
   },
   {
     id: "decisions:dry-run",
-    usage: 'obsidian decisions:dry-run path="<note.md>" [force=true] [format=text|json]',
+    usage:
+      'obsidian decisions:dry-run path="<note.md>" [force=true] [fields=a,b] [existing=respect_rules|review_overwrites|overwrite_changed] [changed_only=true] [format=text|json]',
     description:
-      "Evaluate one note without writing and return probabilities + unified frontmatter diff.",
+      "Evaluate one note without writing and return probabilities, proposed overwrites, summary stats, and unified frontmatter diff.",
+  },
+  {
+    id: "decisions:apply",
+    usage:
+      'obsidian decisions:apply path="<note.md>" | ruleset="<id>" [fields=a,b] [force=true] [existing=respect_rules|overwrite_changed] [limit=20] [confirm=true] [format=text|json]',
+    description:
+      "Apply evaluations to one note or a capped ruleset batch with confirmation guards (confirm=true required for ruleset runs or existing=overwrite_changed).",
   },
   {
     id: "decisions:install-skill",

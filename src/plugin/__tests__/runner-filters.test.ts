@@ -326,4 +326,107 @@ describe("DecisionsRunner filters", () => {
 
     expect(cachedRead).not.toHaveBeenCalled();
   });
+
+  it("enforces decisions_skip when respectOptOut is true even with force=true", async () => {
+    const skipNote = makeFile("Notes/skip.md");
+    const { runner } = makeHarness([
+      { file: skipNote, frontmatter: { decisions_skip: true } },
+    ]);
+    const config: DecisionsConfig = {
+      rulesets: {
+        all: {
+          glob: "Notes/**/*.md",
+          version: 1,
+          fields: { flag: { type: "noul", instructions: "Check?" } },
+        },
+      },
+    };
+
+    const res = await runner.evaluateFile(skipNote, {
+      config,
+      force: true,
+      respectOptOut: true,
+    });
+    expect(res.skippedReason).toBe("decisions_skip");
+    expect(mockTransport).not.toHaveBeenCalled();
+
+    const bulk = await runner.runBulkDryRun({
+      config,
+      force: true,
+      respectOptOut: true,
+    });
+    expect(bulk.skippedOptOut).toBe(1);
+    expect(bulk.items).toHaveLength(0);
+  });
+
+  it("never overwrites fill_if_empty on force=true with default existingMode", async () => {
+    const note = makeFile("Notes/existing.md");
+    const { runner } = makeHarness([
+      { file: note, frontmatter: { flag: false } },
+    ]);
+    const config: DecisionsConfig = {
+      rulesets: {
+        all: {
+          glob: "Notes/**/*.md",
+          version: 1,
+          fields: {
+            flag: {
+              type: "noul",
+              write_mode: "fill_if_empty",
+              instructions: "Check?",
+            },
+          },
+        },
+      },
+    };
+
+    const res = await runner.evaluateFile(note, {
+      config,
+      force: true,
+    });
+    expect(res.existingMode).toBe("respect_rules");
+    expect(res.plans[0].fieldPatches).toEqual({});
+    expect(res.plans[0].proposedOverwrites).toEqual({ flag: true });
+    expect(res.plans[0].fieldEvaluations[0]).toMatchObject({
+      status: "skip_existing",
+      existingValue: false,
+      proposedValue: true,
+      wouldChange: true,
+      meetsThreshold: true,
+    });
+  });
+
+  it("bypasses stamp check and omits nextDecisionsState for fieldsFilter runs", async () => {
+    const note = makeFile("Notes/stamped.md");
+    const { runner } = makeHarness([
+      {
+        file: note,
+        content: "Body",
+        frontmatter: {
+          decisions_state: ["all@v1:deadbeef"],
+        },
+      },
+    ]);
+    const config: DecisionsConfig = {
+      rulesets: {
+        all: {
+          glob: "Notes/**/*.md",
+          version: 1,
+          track_body_hash: false,
+          fields: {
+            flag: { type: "noul", instructions: "Check?" },
+          },
+        },
+      },
+    };
+    // Make stamp match track_body_hash: false
+    (note as unknown as { path: string }).path = "Notes/stamped.md";
+    const res = await runner.evaluateFile(note, {
+      config,
+      fieldsFilter: ["flag"],
+    });
+    expect(res.plans).toHaveLength(1);
+    expect(res.plans[0].nextDecisionsState).toBeUndefined();
+    expect(res.fieldsFilter).toEqual(["flag"]);
+  });
 });

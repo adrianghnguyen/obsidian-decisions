@@ -1,5 +1,10 @@
 export type WriteMode = "fill_if_empty" | "update";
 
+export type ExistingValueMode =
+  | "respect_rules"
+  | "review_overwrites"
+  | "overwrite_changed";
+
 export interface NoulFieldCriteria {
   true_description?: string;
   false_description?: string;
@@ -173,8 +178,11 @@ export interface FieldEvaluation {
   field: string;
   type: FieldRule["type"];
   status: FieldEvaluationStatus;
-  proposedValue?: unknown;
   existingValue?: unknown;
+  proposedValue?: unknown;
+  wouldChange: boolean;
+  meetsThreshold: boolean;
+  delta?: number;
   probabilityOrConfidence: number;
   thresholdUsed: number;
   triageMessage?: string;
@@ -196,6 +204,7 @@ export interface EvaluationPlan {
   fieldEvaluations: FieldEvaluation[];
   tagEvaluations: TagEvaluation[];
   fieldPatches: Record<string, unknown>;
+  proposedOverwrites: Record<string, unknown>;
   tagsToAdd: string[];
   triageSuggestions: string[];
   nextDecisionsState?: string[];
