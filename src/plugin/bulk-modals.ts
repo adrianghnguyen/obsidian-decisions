@@ -1,4 +1,4 @@
-import { Modal, Notice, Setting, setIcon, type App } from "obsidian";
+import { Modal, Notice, Setting, ToggleComponent, setIcon, type App } from "obsidian";
 import {
   applyOverwriteSelections,
   applyThresholdOverride,
@@ -346,10 +346,13 @@ export class BulkRunConfigModal extends Modal {
       }
     }
 
-    new Setting(contentEl)
+    const showRandomize = this.selectedLimit > 0 && !this.skipDryRun;
+    const sampleSetting = new Setting(contentEl)
       .setName("Sample size")
       .setDesc(
-        "Maximum notes to check in this run. You can run again later to continue with the remaining notes."
+        showRandomize
+          ? "Maximum notes to check in this run. Enable Randomize to shuffle matching notes before picking the sample."
+          : "Maximum notes to check in this run. You can run again later to continue with the remaining notes."
       )
       .addDropdown((dropdown) => {
         dropdown
@@ -366,17 +369,27 @@ export class BulkRunConfigModal extends Modal {
           });
       });
 
-    if (this.selectedLimit > 0 && !this.skipDryRun) {
-      new Setting(contentEl)
-        .setName("Randomize sample")
-        .setDesc(
+    if (showRandomize) {
+      sampleSetting.controlEl.addClass("decisions-sample-size-control");
+      const randomizeWrap = sampleSetting.controlEl.createDiv({
+        cls: "decisions-inline-toggle",
+      });
+      const labelEl = randomizeWrap.createSpan({
+        cls: "decisions-inline-toggle-label",
+        text: "Randomize",
+      });
+      const toggle = new ToggleComponent(randomizeWrap)
+        .setValue(this.randomize)
+        .setTooltip(
           "Shuffle matching notes before picking the sample so your dry run isn't skewed by folder or date order."
         )
-        .addToggle((toggle) =>
-          toggle.setValue(this.randomize).onChange((value) => {
-            this.randomize = value;
-          })
-        );
+        .onChange((value) => {
+          this.randomize = value;
+        });
+      labelEl.addEventListener("click", () => {
+        this.randomize = !this.randomize;
+        toggle.setValue(this.randomize);
+      });
     }
 
     new Setting(contentEl)
