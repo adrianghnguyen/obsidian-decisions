@@ -69,6 +69,7 @@ export interface BulkRunOptions {
   rulesetId?: string;
   onlyField?: string;
   limit: number; // 0 = uncapped
+  randomize?: boolean;
   force: boolean;
   existingMode: ExistingValueMode;
   triageMode: TriageMode;
@@ -176,6 +177,7 @@ export class BulkRunConfigModal extends Modal {
   private selectedRulesetId = "";
   private selectedField = "";
   private selectedLimit: number;
+  private randomize = false;
   private force = false;
   private skipDryRun = false;
   private existingMode: ExistingValueMode = "respect_rules";
@@ -361,6 +363,19 @@ export class BulkRunConfigModal extends Modal {
             this.render();
           });
       });
+
+    if (this.selectedLimit > 0 && !this.skipDryRun) {
+      new Setting(contentEl)
+        .setName("Randomize sample")
+        .setDesc(
+          "Shuffle matching notes before picking the sample so your dry run isn't skewed by folder or date order."
+        )
+        .addToggle((toggle) =>
+          toggle.setValue(this.randomize).onChange((value) => {
+            this.randomize = value;
+          })
+        );
+    }
 
     new Setting(contentEl)
       .setName("Time range")
@@ -562,6 +577,7 @@ export class BulkRunConfigModal extends Modal {
         rulesetId: this.selectedRulesetId || undefined,
         onlyField: this.selectedField || undefined,
         limit: this.selectedLimit,
+        randomize: this.selectedLimit > 0 && !this.skipDryRun ? this.randomize : false,
         force: this.force,
         existingMode: this.existingMode,
         triageMode: this.triageMode,
@@ -632,6 +648,7 @@ export class BulkDryRunProgressModal extends Modal {
         rulesetId: this.options.rulesetId,
         onlyField: this.options.onlyField,
         limit: this.options.limit,
+        randomize: this.options.randomize,
         force: this.options.force,
         existingMode: this.options.existingMode,
         triageMode: this.options.triageMode,
