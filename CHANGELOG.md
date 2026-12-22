@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## 0.8.0
+
+Stable release promoting `0.8.0-beta.1`–`beta.3`: first-run **Init** onboarding, **Bulk classify** (dry run by default) with randomized sampling and cautioned skip-dry-run, split **Bulk apply**, canonical ruleset hashing, 4-state stamp detection, and minimal colored status dots.
+
+- **Init onboarding:** Added a shared `createStarterRuleset` helper (reused by Settings → **Create example**), an **`Initialize ruleset`** command, `Decisions · setup` status bar state when missing, and a popover checklist card with ruleset/API-key status and **`Init ruleset`**.
+- **Bulk classify & split Bulk apply:** Renamed **`Dry run (N)`** / **`Dry run all`** to **`Bulk classify (N)`** / **`Bulk classify all`** (dry run by default), added an opt-in **`Skip dry run & apply immediately`** toggle with caution banner (`mod-warning`), added a **`Randomize sample`** Fisher–Yates shuffle toggle for capped dry runs, added streaming `DecisionsRunner.runBulkApply` with cancellable **`BulkApplyProgressModal`**, and added split **`Apply dry run (N)`** / **`Apply dry run + M remaining`** footer buttons.
+- **Ruleset hashing & status dots:** Added canonical SHA-256 `hashRuleset` (`<id>@v<version>#<ruleHash8>[:<bodyHash8>]`), optional YAML `version:` (defaults to `1`), legacy stamp compatibility (treated as `up_to_date` until body changes or manual `version` bumps), an **`Include notes with outdated rule`** toggle (default on), and minimal colored status dots with hover tooltips in the popover.
+- **CI release workflow:** Updated `.github/workflows/release.yml` to support pre-release tags (`--prerelease`) and Sigstore build provenance attestation.
+
 ## 0.8.0-beta.3
 
 Added canonical ruleset hashing, 4-state stamp detection, optional YAML `version`, and minimal colored status dots with hover tooltips.
