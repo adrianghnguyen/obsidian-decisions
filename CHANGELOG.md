@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## 0.8.0-beta.1
+
+Added first-run Init onboarding, renamed bulk workflows to **Bulk classify** (dry run by default), and added split **Bulk apply** actions with a cautioned skip-dry-run toggle.
+
+- Added first-run onboarding in the status-bar popover/picker when no ruleset file exists (`Decisions · setup`, ruleset/API-key checklist, **`Init ruleset`** button), a shared `createStarterRuleset` helper reused by Settings → **Create example**, and an **`Initialize ruleset`** command.
+- Renamed **`Dry run (N)`** / **`Dry run all`** to **`Bulk classify (N)`** / **`Bulk classify all`**, defaulting to dry run with an opt-in **`Skip dry run & apply immediately`** toggle marked with a caution box and `mod-warning` CTA.
+- Added streaming `DecisionsRunner.runBulkApply` (carrying over `excludePaths`, threshold overrides, `triageMode`, `review_overwrites` → `respect_rules` safety coercion, `limit`, and `AbortSignal`), a cancellable **`BulkApplyProgressModal`**, and split **`Apply dry run (N)`** / **`Apply dry run + M remaining`** footer buttons in the bulk review modal.
+
 ## 0.7.0
 
 Added time-range filtering for bulk dry runs, relative YAML date expressions, and a copyable Time range template in Settings.
