@@ -70,6 +70,7 @@ export interface BulkRunOptions {
   onlyField?: string;
   limit: number; // 0 = uncapped
   randomize?: boolean;
+  includeRuleChanged?: boolean;
   force: boolean;
   existingMode: ExistingValueMode;
   triageMode: TriageMode;
@@ -178,6 +179,7 @@ export class BulkRunConfigModal extends Modal {
   private selectedField = "";
   private selectedLimit: number;
   private randomize = false;
+  private includeRuleChanged = true;
   private force = false;
   private skipDryRun = false;
   private existingMode: ExistingValueMode = "respect_rules";
@@ -477,6 +479,19 @@ export class BulkRunConfigModal extends Modal {
       }
     }
 
+    const ruleChangedHint =
+      preflight.ruleChanged > 0
+        ? `${preflight.ruleChanged} matching ${preflight.ruleChanged === 1 ? "note has" : "notes have"} an older ruleset hash. `
+        : "";
+    new Setting(contentEl)
+      .setName("Include notes with outdated rule")
+      .setDesc(`${ruleChangedHint}Turn off to only classify new or edited notes.`)
+      .addToggle((toggle) =>
+        toggle.setValue(this.includeRuleChanged).onChange((value) => {
+          this.includeRuleChanged = value;
+        })
+      );
+
     new Setting(contentEl)
       .setName("Re-check already processed notes")
       .setDesc(
@@ -578,6 +593,7 @@ export class BulkRunConfigModal extends Modal {
         onlyField: this.selectedField || undefined,
         limit: this.selectedLimit,
         randomize: this.selectedLimit > 0 && !this.skipDryRun ? this.randomize : false,
+        includeRuleChanged: this.includeRuleChanged,
         force: this.force,
         existingMode: this.existingMode,
         triageMode: this.triageMode,
@@ -649,6 +665,7 @@ export class BulkDryRunProgressModal extends Modal {
         onlyField: this.options.onlyField,
         limit: this.options.limit,
         randomize: this.options.randomize,
+        includeRuleChanged: this.options.includeRuleChanged,
         force: this.options.force,
         existingMode: this.options.existingMode,
         triageMode: this.options.triageMode,
@@ -793,6 +810,7 @@ export class BulkApplyProgressModal extends Modal {
           rulesetId: runOptions.rulesetId,
           onlyField: runOptions.onlyField,
           limit: remainingLimit,
+          includeRuleChanged: runOptions.includeRuleChanged,
           force: runOptions.force,
           existingMode: runOptions.existingMode,
           triageMode: runOptions.triageMode,

@@ -23,34 +23,42 @@ export interface RulesetPanelState {
   statuses: ActiveRulesetStatus[];
 }
 
-function stateBadgeLabel(state: ActiveRulesetState): string {
+function stateDotTooltip(state: ActiveRulesetState, detail?: string): string {
   switch (state) {
-    case "match":
-      return "ready";
     case "up_to_date":
-      return "checked";
+      return "Up to date — note and ruleset unchanged";
+    case "new":
+      return "New — not yet classified by this ruleset";
+    case "note_changed":
+      return "Note edited since last classification";
+    case "rule_changed":
+      return "Ruleset changed since last classification";
     case "filtered_out":
-      return "filtered";
+      return detail ? `Skipped: ${detail}` : "Filtered out by ruleset filters";
     case "opt_out":
-      return "skipped";
+      return "Skipped: note has decisions_skip: true";
     case "no_match":
-      return "no match";
+      return "Does not match glob";
     case "no_file":
-      return "no note";
+      return "No active note";
   }
 }
 
-function stateBadgeClass(state: ActiveRulesetState): string {
+function stateDotClass(state: ActiveRulesetState): string {
   switch (state) {
-    case "match":
-      return "decisions-pill is-match";
     case "up_to_date":
-      return "decisions-pill is-uptodate";
+      return "decisions-status-dot is-uptodate";
+    case "new":
+      return "decisions-status-dot is-new";
+    case "note_changed":
+      return "decisions-status-dot is-note-changed";
+    case "rule_changed":
+      return "decisions-status-dot is-rule-changed";
     case "filtered_out":
     case "opt_out":
-      return "decisions-pill is-filtered";
+      return "decisions-status-dot is-filtered";
     default:
-      return "decisions-pill is-nomatch";
+      return "decisions-status-dot is-nomatch";
   }
 }
 
@@ -148,13 +156,15 @@ export function renderRulesetPanel(
       });
 
       const rightGroup = topRow.createDiv({ cls: "decisions-ruleset-badges" });
-      const pill = rightGroup.createSpan({
-        cls: stateBadgeClass(status.activeState),
-        text: stateBadgeLabel(status.activeState),
+      const tooltip = stateDotTooltip(status.activeState, status.activeDetail);
+      rightGroup.createSpan({
+        cls: stateDotClass(status.activeState),
+        attr: {
+          role: "img",
+          "aria-label": tooltip,
+          title: tooltip,
+        },
       });
-      if (status.activeDetail) {
-        pill.setAttr("title", status.activeDetail);
-      }
 
       if (typeof status.eligibleCount === "number") {
         rightGroup.createSpan({
@@ -181,7 +191,10 @@ export function renderRulesetPanel(
       // Action buttons
       const rowActions = card.createDiv({ cls: "decisions-ruleset-actions" });
       const canActOnActive =
-        status.activeState === "match" || status.activeState === "up_to_date";
+        status.activeState === "new" ||
+        status.activeState === "note_changed" ||
+        status.activeState === "rule_changed" ||
+        status.activeState === "up_to_date";
 
       const previewBtn = rowActions.createEl("button", { text: "Preview" });
       previewBtn.disabled = !canActOnActive;

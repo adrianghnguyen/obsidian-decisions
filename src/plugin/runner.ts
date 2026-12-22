@@ -22,8 +22,9 @@ import {
   updateRulesetThresholdInDocument,
 } from "../core/ruleset-schema";
 import {
-  hasMatchingStamp,
+  classifyStampState,
   hashBody,
+  hashRuleset,
   isNoteSkipped,
   stripFrontmatter,
 } from "../core/state";
@@ -105,6 +106,7 @@ export interface BulkDryRunResult {
   totalMatchedVaultFiles: number;
   remainingAfterCap: number;
   skippedUpToDate: number;
+  skippedRuleChanged: number;
   skippedCooldown: number;
   skippedOptOut: number;
   skippedFiltered: number;
@@ -117,6 +119,7 @@ export interface RulesetPreflightStats {
   filteredOut: number;
   optOut: number;
   outsideTimeRange: number;
+  ruleChanged: number;
   eligible: number;
   samplePaths: string[];
 }
@@ -127,7 +130,9 @@ export type ActiveRulesetState =
   | "filtered_out"
   | "opt_out"
   | "up_to_date"
-  | "match";
+  | "new"
+  | "note_changed"
+  | "rule_changed";
 
 export interface ActiveRulesetStatus {
   rulesetId: string;
@@ -157,6 +162,7 @@ export interface BulkApplyRunProgress {
 export interface BulkApplyRunSummary {
   applied: number;
   skippedUpToDate: number;
+  skippedRuleChanged: number;
   skippedCooldown: number;
   skippedOptOut: number;
   skippedFiltered: number;
@@ -169,10 +175,29 @@ export class DecisionsRunner {
   private readonly app: App;
   private readonly getSettings: () => DecisionsPluginSettings;
   private readonly transport = createObsidianTransport();
+  private readonly configRuleHashes = new WeakMap<DecisionsConfig, Map<string, string>>();
 
   constructor(app: App, getSettings: () => DecisionsPluginSettings) {
     this.app = app;
     this.getSettings = getSettings;
+  }
+
+  getCachedRuleHashes(config: DecisionsConfig): Map<string, string> | undefined {
+    return this.configRuleHashes.get(config);
+  }
+
+  async getRuleHashes(config: DecisionsConfig): Promise<Map<string, string>> {
+    const cached = this.configRuleHashes.get(config);
+    if (cached) {
+      return cached;
+    }
+    const model = config.model ?? this.getSettings().model;
+    const map = new Map<string, string>();
+    for (const [id, ruleset] of Object.entries(config.rulesets)) {
+      map.set(id, await hashRuleset(ruleset, model));
+    }
+    this.configRuleHashes.set(config, map);
+    return map;
   }
 
   private log(...args: unknown[]): void {
@@ -215,6 +240,7 @@ export class DecisionsRunner {
       force?: boolean;
       ignoreFilters?: boolean;
       respectOptOut?: boolean;
+      includeRuleChanged?: boolean;
       onlyField?: string;
       fieldsFilter?: string[];
       existingMode?: ExistingValueMode;
@@ -323,21 +349,28 @@ export class DecisionsRunner {
     const content = await this.app.vault.cachedRead(file);
     const bodyHash = await hashBody(content);
     const bodyOnly = stripFrontmatter(content);
+    const ruleHashes = await this.getRuleHashes(config);
+    const includeRuleChanged = options?.includeRuleChanged !== false;
 
     const upToDateRulesets: string[] = [];
     const pending: Array<[string, RulesetConfig]> = [];
 
     for (const [id, ruleset] of eligibleMatched) {
       const hashForStamp = ruleset.track_body_hash === false ? undefined : bodyHash;
-      if (
-        !options?.force &&
-        !fieldsFilter &&
-        hasMatchingStamp(frontmatter, id, ruleset.version, hashForStamp)
-      ) {
-        upToDateRulesets.push(id);
-      } else {
-        pending.push([id, ruleset]);
+      if (!options?.force && !fieldsFilter) {
+        const stampState = classifyStampState(frontmatter, id, ruleset.version, {
+          ruleHash: ruleHashes.get(id),
+          bodyHash: hashForStamp,
+        });
+        if (
+          stampState === "up_to_date" ||
+          (!includeRuleChanged && stampState === "rule_changed")
+        ) {
+          upToDateRulesets.push(id);
+          continue;
+        }
       }
+      pending.push([id, ruleset]);
     }
 
     if (pending.length === 0) {
@@ -395,6 +428,7 @@ export class DecisionsRunner {
         response,
         tagKeyMap,
         bodyHash: ruleset.track_body_hash === false ? undefined : bodyHash,
+        ruleHash: ruleHashes.get(rulesetId),
         fieldsFilter,
         existingMode,
         defaultTriageMode: resolvedTriageMode,
@@ -501,11 +535,13 @@ export class DecisionsRunner {
     timeRange?: BulkTimeRange
   ): RulesetPreflightStats {
     const rulesetPath = this.getSettings().rulesetPath;
+    const cachedRuleHashes = this.getCachedRuleHashes(config);
     const stats: RulesetPreflightStats = {
       totalGlobMatched: 0,
       filteredOut: 0,
       optOut: 0,
       outsideTimeRange: 0,
+      ruleChanged: 0,
       eligible: 0,
       samplePaths: [],
     };
@@ -556,6 +592,16 @@ export class DecisionsRunner {
         continue;
       }
 
+      const hasRuleChanged = matched.some(
+        ([id, ruleset]) =>
+          classifyStampState(frontmatter, id, ruleset.version, {
+            ruleHash: cachedRuleHashes?.get(id),
+          }) === "rule_changed"
+      );
+      if (hasRuleChanged) {
+        stats.ruleChanged += 1;
+      }
+
       stats.eligible += 1;
       if (stats.samplePaths.length < maxSamples) {
         stats.samplePaths.push(file.path);
@@ -573,13 +619,18 @@ export class DecisionsRunner {
   getActiveFileRulesetStatuses(
     file: TFile | null,
     config: DecisionsConfig,
-    options?: { includeCounts?: boolean }
+    options?: {
+      includeCounts?: boolean;
+      bodyHash?: string;
+      ruleHashes?: ReadonlyMap<string, string>;
+    }
   ): ActiveRulesetStatus[] {
     const rulesetPath = this.getSettings().rulesetPath;
     const frontmatter = file
       ? this.app.metadataCache.getFileCache(file)?.frontmatter
       : undefined;
     const optedOut = file ? isNoteSkipped(frontmatter) : false;
+    const ruleHashes = options?.ruleHashes ?? this.getCachedRuleHashes(config);
 
     const statuses: ActiveRulesetStatus[] = [];
     for (const [rulesetId, ruleset] of Object.entries(config.rulesets)) {
@@ -607,13 +658,24 @@ export class DecisionsRunner {
           } else if (optedOut) {
             activeState = "opt_out";
             activeDetail = "note has decisions_skip: true";
-          } else if (
-            ruleset.track_body_hash === false &&
-            hasMatchingStamp(frontmatter, rulesetId, ruleset.version, undefined)
-          ) {
-            activeState = "up_to_date";
           } else {
-            activeState = "match";
+            const trackBody = ruleset.track_body_hash !== false;
+            const effectiveBodyHash = trackBody ? options?.bodyHash : undefined;
+            const stampState = classifyStampState(frontmatter, rulesetId, ruleset.version, {
+              ruleHash: ruleHashes?.get(rulesetId),
+              bodyHash: effectiveBodyHash,
+            });
+            if (stampState === "unseen") {
+              activeState = "new";
+            } else if (stampState === "rule_changed") {
+              activeState = "rule_changed";
+            } else if (stampState === "note_changed") {
+              activeState = "note_changed";
+            } else if (!trackBody || options?.bodyHash !== undefined) {
+              activeState = "up_to_date";
+            } else {
+              activeState = "new";
+            }
           }
         }
       }
@@ -635,6 +697,28 @@ export class DecisionsRunner {
     return statuses;
   }
 
+  async getActiveFileRulesetStatusesAsync(
+    file: TFile | null,
+    config: DecisionsConfig,
+    options?: { includeCounts?: boolean }
+  ): Promise<ActiveRulesetStatus[]> {
+    const ruleHashes = await this.getRuleHashes(config);
+    let bodyHash: string | undefined;
+    if (file) {
+      try {
+        const content = await this.app.vault.cachedRead(file);
+        bodyHash = await hashBody(content);
+      } catch {
+        bodyHash = undefined;
+      }
+    }
+    return this.getActiveFileRulesetStatuses(file, config, {
+      ...options,
+      bodyHash,
+      ruleHashes,
+    });
+  }
+
   async runBulkDryRun(options?: {
     rulesetId?: string;
     onlyField?: string;
@@ -646,6 +730,7 @@ export class DecisionsRunner {
     limit?: number;
     randomize?: boolean;
     rng?: () => number;
+    includeRuleChanged?: boolean;
     force?: boolean;
     config?: DecisionsConfig;
     signal?: AbortSignal;
@@ -716,6 +801,9 @@ export class DecisionsRunner {
       settings.defaultTriageMode ??
       "skip_flags";
 
+    const ruleHashes = await this.getRuleHashes(config);
+    const includeRuleChanged = options?.includeRuleChanged !== false;
+
     const result: BulkDryRunResult = {
       items: [],
       existingMode,
@@ -724,6 +812,7 @@ export class DecisionsRunner {
       totalMatchedVaultFiles: matchedFiles.length,
       remainingAfterCap: 0,
       skippedUpToDate: 0,
+      skippedRuleChanged: 0,
       skippedCooldown: 0,
       skippedOptOut: 0,
       skippedFiltered: 0,
@@ -802,14 +891,27 @@ export class DecisionsRunner {
       // Check stamps locally before hitting the API or consuming the batch cap
       const content = await this.app.vault.cachedRead(file);
       const bodyHash = await hashBody(content);
+      let sawRuleChanged = false;
       const hasPending = eligibleMatched.some(([id, ruleset]) => {
         if (options?.force || fieldsFilter) return true;
         const hashForStamp = ruleset.track_body_hash === false ? undefined : bodyHash;
-        return !hasMatchingStamp(frontmatterSnapshot, id, ruleset.version, hashForStamp);
+        const stampState = classifyStampState(frontmatterSnapshot, id, ruleset.version, {
+          ruleHash: ruleHashes.get(id),
+          bodyHash: hashForStamp,
+        });
+        if (stampState === "rule_changed") {
+          sawRuleChanged = true;
+          return includeRuleChanged;
+        }
+        return stampState === "unseen" || stampState === "note_changed";
       });
 
       if (!hasPending) {
-        result.skippedUpToDate += 1;
+        if (sawRuleChanged && !includeRuleChanged) {
+          result.skippedRuleChanged += 1;
+        } else {
+          result.skippedUpToDate += 1;
+        }
         continue;
       }
 
@@ -822,6 +924,7 @@ export class DecisionsRunner {
         const evalResult = await this.evaluateFile(file, {
           force: options?.force,
           respectOptOut: options?.respectOptOut,
+          includeRuleChanged,
           fieldsFilter,
           existingMode,
           rulesetId: options?.rulesetId,
@@ -938,6 +1041,7 @@ export class DecisionsRunner {
     triageMode?: TriageMode;
     timeRange?: BulkTimeRange;
     respectOptOut?: boolean;
+    includeRuleChanged?: boolean;
     limit?: number;
     force?: boolean;
     config?: DecisionsConfig;
@@ -1004,9 +1108,13 @@ export class DecisionsRunner {
       });
     }
 
+    const ruleHashes = await this.getRuleHashes(config);
+    const includeRuleChanged = options?.includeRuleChanged !== false;
+
     const summary: BulkApplyRunSummary = {
       applied: 0,
       skippedUpToDate: 0,
+      skippedRuleChanged: 0,
       skippedCooldown: 0,
       skippedOptOut: 0,
       skippedFiltered: 0,
@@ -1035,6 +1143,7 @@ export class DecisionsRunner {
       const file = matchedFiles[i];
       const totalSkipped = () =>
         summary.skippedUpToDate +
+        summary.skippedRuleChanged +
         summary.skippedCooldown +
         summary.skippedOptOut +
         summary.skippedFiltered +
@@ -1113,14 +1222,27 @@ export class DecisionsRunner {
 
       const content = await this.app.vault.cachedRead(file);
       const bodyHash = await hashBody(content);
+      let sawRuleChanged = false;
       const hasPending = eligibleMatched.some(([id, ruleset]) => {
         if (options?.force || fieldsFilter) return true;
         const hashForStamp = ruleset.track_body_hash === false ? undefined : bodyHash;
-        return !hasMatchingStamp(frontmatterSnapshot, id, ruleset.version, hashForStamp);
+        const stampState = classifyStampState(frontmatterSnapshot, id, ruleset.version, {
+          ruleHash: ruleHashes.get(id),
+          bodyHash: hashForStamp,
+        });
+        if (stampState === "rule_changed") {
+          sawRuleChanged = true;
+          return includeRuleChanged;
+        }
+        return stampState === "unseen" || stampState === "note_changed";
       });
 
       if (!hasPending) {
-        summary.skippedUpToDate += 1;
+        if (sawRuleChanged && !includeRuleChanged) {
+          summary.skippedRuleChanged += 1;
+        } else {
+          summary.skippedUpToDate += 1;
+        }
         continue;
       }
 
@@ -1128,6 +1250,7 @@ export class DecisionsRunner {
         const evalResult = await this.evaluateFile(file, {
           force: options?.force,
           respectOptOut: options?.respectOptOut,
+          includeRuleChanged,
           fieldsFilter,
           existingMode: effectiveExistingMode,
           rulesetId: options?.rulesetId,

@@ -109,6 +109,21 @@ rulesets:
     expect(result.errors.some((e) => e.includes("write_mode"))).toBe(true);
   });
 
+  it("allows omitting version and defaults it to 1", () => {
+    const yaml = `
+rulesets:
+  auto_ver:
+    glob: "Notes/*.md"
+    fields:
+      flag:
+        type: noul
+        instructions: "Check"
+`;
+    const result = parseRulesetYaml(yaml);
+    expect(result.errors).toEqual([]);
+    expect(result.config?.rulesets.auto_ver.version).toBe(1);
+  });
+
   it("reports YAML syntax errors cleanly", () => {
     const result = parseRulesetYaml("rulesets: [unclosed");
     expect(result.config).toBeNull();

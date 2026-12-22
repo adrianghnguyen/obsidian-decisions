@@ -27,6 +27,7 @@ export interface EvaluateOptions {
   response: DecisionsApiResponse;
   tagKeyMap: Record<string, string>;
   bodyHash?: string;
+  ruleHash?: string;
   onlyField?: string;
   fieldsFilter?: string[];
   existingMode?: ExistingValueMode;
@@ -482,6 +483,7 @@ export function evaluateRulesetResponse(options: EvaluateOptions): EvaluationPla
     response,
     tagKeyMap,
     bodyHash,
+    ruleHash,
     onlyField,
     fieldsFilter,
     existingMode = "respect_rules",
@@ -490,7 +492,7 @@ export function evaluateRulesetResponse(options: EvaluateOptions): EvaluationPla
   const allowedFields = resolveFieldsFilterSet(onlyField, fieldsFilter);
   const defaultThreshold = ruleset.auto_apply_threshold ?? DEFAULT_AUTO_APPLY_THRESHOLD;
   const effectiveHash = ruleset.track_body_hash === false ? undefined : bodyHash;
-  const stateStamp = formatStateStamp(rulesetId, ruleset.version, effectiveHash);
+  const stateStamp = formatStateStamp(rulesetId, ruleset.version, effectiveHash, ruleHash);
 
   const fieldEvaluations: FieldEvaluation[] = [];
   const fieldPatches: Record<string, unknown> = {};
@@ -578,7 +580,7 @@ export function evaluateRulesetResponse(options: EvaluateOptions): EvaluationPla
   // Only advance the full-ruleset stamp when running the full ruleset.
   const nextDecisionsState = allowedFields
     ? undefined
-    : upsertStateStamp(frontmatter, rulesetId, ruleset.version, effectiveHash);
+    : upsertStateStamp(frontmatter, rulesetId, ruleset.version, effectiveHash, ruleHash);
 
   return {
     rulesetId,

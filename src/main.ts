@@ -179,6 +179,9 @@ export default class DecisionsPlugin extends Plugin {
 
   async refreshConfig(): Promise<LoadConfigResult> {
     const loaded = await this.runner.loadConfig();
+    if (loaded.config) {
+      await this.runner.getRuleHashes(loaded.config);
+    }
     this.cachedConfig = loaded;
     this.updateStatusBar();
     return loaded;
@@ -237,14 +240,50 @@ export default class DecisionsPlugin extends Plugin {
       loaded.config,
       { includeCounts: false }
     );
+    this.renderStatusBarFromStatuses(el, statuses);
 
+    if (activeFile) {
+      const targetPath = activeFile.path;
+      const targetConfig = loaded.config;
+      void this.runner
+        .getActiveFileRulesetStatusesAsync(activeFile, targetConfig, {
+          includeCounts: false,
+        })
+        .then((asyncStatuses) => {
+          const current = this.app.workspace.getActiveFile();
+          if (
+            this.activeJobText ||
+            !current ||
+            current.path !== targetPath ||
+            this.cachedConfig?.config !== targetConfig
+          ) {
+            return;
+          }
+          el.removeClass("is-match", "is-error");
+          this.renderStatusBarFromStatuses(el, asyncStatuses);
+        })
+        .catch(() => {
+          // Ignore background status-bar hash errors
+        });
+    }
+  }
+
+  private renderStatusBarFromStatuses(
+    el: HTMLElement,
+    statuses: ReturnType<DecisionsRunner["getActiveFileRulesetStatuses"]>
+  ): void {
     if (statuses.length === 0) {
       el.setText("Decisions · setup");
       el.setAttr("title", "No rulesets defined yet");
       return;
     }
 
-    const matchCount = statuses.filter((s) => s.activeState === "match").length;
+    const matchCount = statuses.filter(
+      (s) =>
+        s.activeState === "new" ||
+        s.activeState === "note_changed" ||
+        s.activeState === "rule_changed"
+    ).length;
     if (matchCount > 0) {
       el.addClass("is-match");
       el.setText(
@@ -283,7 +322,7 @@ export default class DecisionsPlugin extends Plugin {
     const loaded = await this.refreshConfig();
     const activeFile = this.app.workspace.getActiveFile();
     const statuses = loaded.config
-      ? this.runner.getActiveFileRulesetStatuses(activeFile, loaded.config, {
+      ? await this.runner.getActiveFileRulesetStatusesAsync(activeFile, loaded.config, {
           includeCounts: true,
         })
       : [];

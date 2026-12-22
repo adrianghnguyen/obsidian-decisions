@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
+import type { RulesetConfig } from "../types";
 import {
+  classifyStampState,
   formatStateStamp,
   hasMatchingStamp,
   hashBody,
+  hashRuleset,
   isNoteSkipped,
+  parseStateStamp,
   stripFrontmatter,
   upsertStateStamp,
 } from "../state";
@@ -29,9 +33,132 @@ describe("state helpers", () => {
     expect(ha).not.toBe(hc);
   });
 
-  it("formats stamps with and without body hash", () => {
+  it("hashes rulesets canonically, ignoring filters/version/key-order and changing on semantic edits", async () => {
+    const base: RulesetConfig = {
+      glob: "Notes/**/*.md",
+      exclude: ["Notes/Archive/**"],
+      version: 1,
+      auto_apply_threshold: 0.85,
+      fields: {
+        flag: { type: "noul", instructions: "Check?", threshold: 0.9 },
+        kind: {
+          type: "choice",
+          instructions: "Pick one",
+          criteria: { a: "Alpha", b: "Beta" },
+        },
+      },
+    };
+    const reorderedAndRefiltered: RulesetConfig = {
+      glob: "Different/**/*.md",
+      where: { status: { eq: "active" } },
+      version: 3,
+      track_body_hash: false,
+      auto_apply_threshold: 0.85,
+      fields: {
+        kind: {
+          criteria: { b: "Beta", a: "Alpha" },
+          type: "choice",
+          instructions: "Pick one",
+        },
+        flag: { threshold: 0.9, instructions: "Check?", type: "noul" },
+      },
+    };
+    const instructionChanged: RulesetConfig = {
+      ...base,
+      fields: {
+        ...base.fields,
+        flag: { type: "noul", instructions: "Check carefully?", threshold: 0.9 },
+      },
+    };
+
+    const h1 = await hashRuleset(base, "gemini-decision-2");
+    const h2 = await hashRuleset(reorderedAndRefiltered, "gemini-decision-2");
+    const h3 = await hashRuleset(instructionChanged, "gemini-decision-2");
+    const h4 = await hashRuleset(base, "gemini-decision-1");
+
+    expect(h1).toMatch(/^[0-9a-f]{8}$/);
+    expect(h1).toBe(h2);
+    expect(h1).not.toBe(h3);
+    expect(h1).not.toBe(h4);
+  });
+
+  it("formats and parses legacy and rule-hashed stamps", () => {
     expect(formatStateStamp("daily-notes", 2, "a4f9c12b")).toBe("daily-notes@v2:a4f9c12b");
     expect(formatStateStamp("inbox-triage", 1)).toBe("inbox-triage@v1");
+    expect(formatStateStamp("daily-notes", 2, "a4f9c12b", "9f8e7d6c")).toBe(
+      "daily-notes@v2#9f8e7d6c:a4f9c12b"
+    );
+    expect(formatStateStamp("inbox-triage", 1, undefined, "9f8e7d6c")).toBe(
+      "inbox-triage@v1#9f8e7d6c"
+    );
+
+    expect(parseStateStamp("daily-notes@v2#9f8e7d6c:a4f9c12b")).toEqual({
+      rulesetId: "daily-notes",
+      version: 2,
+      ruleHash: "9f8e7d6c",
+      bodyHash: "a4f9c12b",
+    });
+    expect(parseStateStamp("daily-notes@v1:11111111")).toEqual({
+      rulesetId: "daily-notes",
+      version: 1,
+      bodyHash: "11111111",
+    });
+    expect(parseStateStamp("invalid")).toBeNull();
+  });
+
+  it("classifies all 4 stamp states including legacy compatibility", () => {
+    // Unseen
+    expect(
+      classifyStampState({}, "daily", 1, { ruleHash: "aaaa1111", bodyHash: "bbbb2222" })
+    ).toBe("unseen");
+
+    // New format
+    const newFm = { decisions_state: ["daily@v1#aaaa1111:bbbb2222"] };
+    expect(
+      classifyStampState(newFm, "daily", 1, { ruleHash: "aaaa1111", bodyHash: "bbbb2222" })
+    ).toBe("up_to_date");
+    expect(
+      classifyStampState(newFm, "daily", 1, { ruleHash: "aaaa1111", bodyHash: "cccc3333" })
+    ).toBe("note_changed");
+    expect(
+      classifyStampState(newFm, "daily", 1, { ruleHash: "dddd4444", bodyHash: "bbbb2222" })
+    ).toBe("rule_changed");
+    expect(
+      classifyStampState(newFm, "daily", 1, { ruleHash: "dddd4444", bodyHash: "cccc3333" })
+    ).toBe("rule_changed");
+    expect(
+      classifyStampState(newFm, "daily", 2, { ruleHash: "aaaa1111", bodyHash: "bbbb2222" })
+    ).toBe("rule_changed");
+
+    // Legacy format (no #ruleHash): treated as up_to_date while version & bodyHash match
+    const legacyFm = { decisions_state: ["daily@v1:bbbb2222"] };
+    expect(
+      classifyStampState(legacyFm, "daily", 1, {
+        ruleHash: "dddd4444",
+        bodyHash: "bbbb2222",
+      })
+    ).toBe("up_to_date");
+    expect(
+      classifyStampState(legacyFm, "daily", 1, {
+        ruleHash: "dddd4444",
+        bodyHash: "cccc3333",
+      })
+    ).toBe("note_changed");
+    expect(
+      classifyStampState(legacyFm, "daily", 2, {
+        ruleHash: "dddd4444",
+        bodyHash: "bbbb2222",
+      })
+    ).toBe("rule_changed");
+
+    // track_body_hash: false (bodyHash undefined)
+    const noBodyFm = { decisions_state: ["inbox@v1#aaaa1111"] };
+    expect(classifyStampState(noBodyFm, "inbox", 1, { ruleHash: "aaaa1111" })).toBe(
+      "up_to_date"
+    );
+    expect(classifyStampState(noBodyFm, "inbox", 1, { ruleHash: "dddd4444" })).toBe(
+      "rule_changed"
+    );
   });
 
   it("checks matching stamps and updates only the target ruleset", () => {
@@ -43,8 +170,11 @@ describe("state helpers", () => {
     expect(hasMatchingStamp(fm, "daily-notes", 2, "11111111")).toBe(false);
     expect(hasMatchingStamp(fm, "daily-notes", 1, "99999999")).toBe(false);
 
-    const updated = upsertStateStamp(fm, "daily-notes", 2, "aaaaaaaa");
-    expect(updated).toEqual(["publish-guard@v1:22222222", "daily-notes@v2:aaaaaaaa"]);
+    const updated = upsertStateStamp(fm, "daily-notes", 2, "aaaaaaaa", "bbbbbbbb");
+    expect(updated).toEqual([
+      "publish-guard@v1:22222222",
+      "daily-notes@v2#bbbbbbbb:aaaaaaaa",
+    ]);
   });
 
   it("respects decisions_skip boolean opt-out", () => {

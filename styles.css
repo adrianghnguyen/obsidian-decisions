@@ -1221,6 +1221,40 @@
   color: var(--text-muted);
 }
 
+.decisions-status-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  cursor: help;
+}
+
+.decisions-status-dot.is-uptodate {
+  background: var(--color-green);
+}
+
+.decisions-status-dot.is-new {
+  background: var(--color-blue);
+}
+
+.decisions-status-dot.is-note-changed {
+  background: var(--color-orange);
+}
+
+.decisions-status-dot.is-rule-changed {
+  background: var(--color-purple);
+}
+
+.decisions-status-dot.is-filtered {
+  background: transparent;
+  border: 1.5px solid var(--text-muted);
+}
+
+.decisions-status-dot.is-nomatch {
+  background: var(--text-faint);
+}
+
 .decisions-ruleset-detail {
   color: var(--text-muted);
   font-family: var(--font-monospace);
