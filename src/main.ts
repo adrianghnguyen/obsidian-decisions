@@ -2,6 +2,7 @@ import { Notice, Plugin, TFile, type App } from "obsidian";
 import { applyDefaultTriageModes } from "./core/diff";
 import { buildLiveAgentGuide } from "./plugin/agent-skill";
 import {
+  BulkApplyProgressModal,
   BulkDryRunProgressModal,
   BulkReviewModal,
   BulkRunConfigModal,
@@ -16,8 +17,10 @@ import {
 } from "./plugin/ruleset-popover";
 import { DecisionsRunner, type LoadConfigResult } from "./plugin/runner";
 import {
+  createStarterRuleset,
   DEFAULT_SETTINGS,
   getDeviceAutoRunEnabled,
+  resolveApiKey,
   type DecisionsPluginSettings,
 } from "./plugin/settings";
 import { DecisionsSettingTab } from "./plugin/settings-tab";
@@ -77,6 +80,14 @@ export default class DecisionsPlugin extends Plugin {
       name: "Open ruleset note",
       callback: () => {
         void this.openRulesetNote();
+      },
+    });
+
+    this.addCommand({
+      id: "init-ruleset",
+      name: "Initialize ruleset",
+      callback: () => {
+        void this.initRuleset();
       },
     });
 
@@ -207,6 +218,12 @@ export default class DecisionsPlugin extends Plugin {
       return;
     }
 
+    if (!loaded.exists) {
+      el.setText("Decisions · setup");
+      el.setAttr("title", "No ruleset note found — click to initialize");
+      return;
+    }
+
     if (!loaded.config) {
       el.addClass("is-error");
       el.setText("Decisions · !");
@@ -274,6 +291,8 @@ export default class DecisionsPlugin extends Plugin {
       rulesetPath: this.settings.rulesetPath,
       activeFile,
       config: loaded.config,
+      configExists: loaded.exists,
+      hasApiKey: Boolean(resolveApiKey(this.app, this.settings.apiKeySecretId)),
       errors: loaded.errors,
       statuses,
     };
@@ -311,6 +330,9 @@ export default class DecisionsPlugin extends Plugin {
       },
       onOpenBulk: (rulesetId) => {
         void this.openBulkConfigModal(rulesetId);
+      },
+      onInitRuleset: () => {
+        void this.initRuleset();
       },
       onOpenRulesetNote: () => {
         void this.openRulesetNote();
@@ -356,6 +378,22 @@ export default class DecisionsPlugin extends Plugin {
   private async openRulesetPickerModal(): Promise<void> {
     const state = await this.buildPanelState();
     new RulesetPickerModal(this.app, state, this.buildPanelActions()).open();
+  }
+
+  private async initRuleset(): Promise<void> {
+    try {
+      const res = await createStarterRuleset(this.app, this.settings.rulesetPath);
+      await this.app.workspace.openLinkText(res.path, "", false);
+      await this.refreshConfig();
+      new Notice(
+        res.created
+          ? `Created starter ruleset at "${res.path}".`
+          : `Ruleset already exists at "${res.path}" — opened it.`
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      new Notice(`Failed to initialize ruleset: ${message}`);
+    }
   }
 
   private async openRulesetNote(): Promise<void> {
@@ -511,6 +549,20 @@ export default class DecisionsPlugin extends Plugin {
         this.settings.defaultBulkBatchLimit,
         this.settings.defaultTriageMode,
         (options) => {
+          if (options.skipDryRun) {
+            this.setJobStatus("applying classifications…");
+            new BulkApplyProgressModal(
+              this.app,
+              this.runner,
+              config,
+              { runOptions: options },
+              () => {
+                this.setJobStatus(null);
+                void this.refreshConfig();
+              }
+            ).open();
+            return;
+          }
           this.setJobStatus("checking notes…");
           new BulkDryRunProgressModal(
             this.app,
@@ -519,9 +571,16 @@ export default class DecisionsPlugin extends Plugin {
             options,
             (result) => {
               this.setJobStatus(null);
-              new BulkReviewModal(this.app, this.runner, result, () => {
-                void this.refreshConfig();
-              }).open();
+              new BulkReviewModal(
+                this.app,
+                this.runner,
+                result,
+                config,
+                options,
+                () => {
+                  void this.refreshConfig();
+                }
+              ).open();
             }
           ).open();
         },

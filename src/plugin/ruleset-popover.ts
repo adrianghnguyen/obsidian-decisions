@@ -7,6 +7,7 @@ export interface RulesetPanelActions {
   onApplyActive: (rulesetId: string) => void;
   onForcePreviewActive: (rulesetId: string) => void;
   onOpenBulk: (rulesetId?: string) => void;
+  onInitRuleset: () => void;
   onOpenRulesetNote: () => void;
   onValidate: () => void;
   onOpenSettings: () => void;
@@ -16,6 +17,8 @@ export interface RulesetPanelState {
   rulesetPath: string;
   activeFile: TFile | null;
   config: DecisionsConfig | null;
+  configExists: boolean;
+  hasApiKey: boolean;
   errors: string[];
   statuses: ActiveRulesetStatus[];
 }
@@ -63,18 +66,61 @@ export function renderRulesetPanel(
   const header = container.createDiv({ cls: "decisions-popover-header" });
   header.createSpan({ cls: "decisions-popover-title", text: "Decisions" });
 
-  const headerMeta = state.config
-    ? `${state.activeFile ? state.activeFile.name : "No active note"} · ${state.statuses.length} ${state.statuses.length === 1 ? "rule" : "rules"}`
-    : `${state.errors.length} validation ${state.errors.length === 1 ? "error" : "errors"}`;
+  const headerMeta = !state.configExists
+    ? "Setup required"
+    : state.config
+      ? `${state.activeFile ? state.activeFile.name : "No active note"} · ${state.statuses.length} ${state.statuses.length === 1 ? "rule" : "rules"}`
+      : `${state.errors.length} validation ${state.errors.length === 1 ? "error" : "errors"}`;
   header.createSpan({
-    cls: `decisions-popover-meta ${state.config ? "" : "is-error"}`,
+    cls: `decisions-popover-meta ${state.configExists && !state.config ? "is-error" : ""}`,
     text: headerMeta,
   });
 
   // Body
   const body = container.createDiv({ cls: "decisions-popover-body" });
 
-  if (!state.config) {
+  if (!state.configExists) {
+    const card = body.createDiv({ cls: "decisions-onboarding-card" });
+    card.createDiv({
+      cls: "decisions-preview-meta",
+      text: "Complete these two steps to start classifying notes:",
+    });
+
+    const list = card.createEl("ul", { cls: "decisions-onboarding-list" });
+    const ruleItem = list.createEl("li", { cls: "decisions-onboarding-item" });
+    ruleItem.createSpan({ text: `Ruleset note (${state.rulesetPath})` });
+    ruleItem.createSpan({
+      cls: "decisions-onboarding-status is-missing",
+      text: "Missing",
+    });
+
+    const keyItem = list.createEl("li", { cls: "decisions-onboarding-item" });
+    keyItem.createSpan({ text: "Gemini API key" });
+    keyItem.createSpan({
+      cls: `decisions-onboarding-status ${state.hasApiKey ? "is-ok" : "is-missing"}`,
+      text: state.hasApiKey ? "Configured" : "Missing (set in Settings → Keychain)",
+    });
+
+    const actionsRow = card.createDiv({ cls: "decisions-onboarding-actions" });
+    const initBtn = actionsRow.createEl("button", {
+      text: "Init ruleset",
+      cls: "mod-cta",
+    });
+    initBtn.addEventListener("click", () => {
+      closePanel();
+      actions.onInitRuleset();
+    });
+
+    if (!state.hasApiKey) {
+      const keySettingsBtn = actionsRow.createEl("button", {
+        text: "Open settings",
+      });
+      keySettingsBtn.addEventListener("click", () => {
+        closePanel();
+        actions.onOpenSettings();
+      });
+    }
+  } else if (!state.config) {
     const errBox = body.createDiv({ cls: "decisions-settings-validation is-invalid" });
     if (state.errors.length === 0) {
       errBox.setText(`No valid ruleset found at "${state.rulesetPath}".`);
@@ -170,8 +216,8 @@ export function renderRulesetPanel(
 
       const bulkLabel =
         typeof status.eligibleCount === "number"
-          ? `Dry run (${status.eligibleCount})`
-          : "Dry run";
+          ? `Bulk classify (${status.eligibleCount})`
+          : "Bulk classify";
       const bulkBtn = rowActions.createEl("button", {
         text: bulkLabel,
         cls: "decisions-btn-bulk",
@@ -201,7 +247,7 @@ export function renderRulesetPanel(
   });
 
   if (state.config && state.statuses.length > 0) {
-    const bulkAllBtn = footer.createEl("button", { text: "Dry run all" });
+    const bulkAllBtn = footer.createEl("button", { text: "Bulk classify all" });
     bulkAllBtn.addEventListener("click", () => {
       closePanel();
       actions.onOpenBulk(undefined);

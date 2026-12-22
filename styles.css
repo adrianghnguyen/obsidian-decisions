@@ -238,6 +238,7 @@
 .decisions-footer-buttons {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1279,6 +1280,55 @@
 
 .decisions-popover-footer .decisions-btn-ghost {
   margin-left: auto;
+}
+
+.decisions-onboarding-card {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  padding: 10px 12px;
+  background: var(--background-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.decisions-onboarding-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.decisions-onboarding-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--font-ui-small);
+}
+
+.decisions-onboarding-status {
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-medium);
+  white-space: nowrap;
+}
+
+.decisions-onboarding-status.is-ok {
+  color: var(--color-green);
+}
+
+.decisions-onboarding-status.is-missing {
+  color: var(--color-orange);
+}
+
+.decisions-onboarding-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
 }
 
 /* Pre-flight filter funnel */

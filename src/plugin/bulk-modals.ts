@@ -73,6 +73,7 @@ export interface BulkRunOptions {
   existingMode: ExistingValueMode;
   triageMode: TriageMode;
   timeRange?: BulkTimeRange;
+  skipDryRun?: boolean;
 }
 
 const TRIAGE_MODE_OPTIONS: ReadonlyArray<{
@@ -176,6 +177,7 @@ export class BulkRunConfigModal extends Modal {
   private selectedField = "";
   private selectedLimit: number;
   private force = false;
+  private skipDryRun = false;
   private existingMode: ExistingValueMode = "respect_rules";
   private triageMode: TriageMode;
   private triageModeTouched = false;
@@ -256,8 +258,8 @@ export class BulkRunConfigModal extends Modal {
     contentEl.empty();
 
     const title = this.selectedRulesetId
-      ? `Run dry run — ${this.selectedRulesetId}`
-      : "Run dry run across notes";
+      ? `Bulk classify — ${this.selectedRulesetId}`
+      : "Bulk classify notes";
     contentEl.createEl("h2", { text: title });
 
     const activeTimeRange = this.buildTimeRange();
@@ -507,6 +509,29 @@ export class BulkRunConfigModal extends Modal {
         });
       });
 
+    new Setting(contentEl)
+      .setName("Skip dry run & apply immediately")
+      .setDesc(
+        "Dry run is recommended so you can preview diffs and tune thresholds first. Enable this only if you already trust your ruleset."
+      )
+      .addToggle((toggle) =>
+        toggle.setValue(this.skipDryRun).onChange((value) => {
+          this.skipDryRun = value;
+          this.render();
+        })
+      );
+
+    if (this.skipDryRun) {
+      const cautionExtra =
+        this.existingMode === "review_overwrites"
+          ? " Because per-field review is skipped, existing property values will be preserved."
+          : "";
+      contentEl.createDiv({
+        cls: "decisions-warning-box",
+        text: `Caution: Skipping dry run will evaluate and write frontmatter changes directly to matching notes without a preview.${cautionExtra}`,
+      });
+    }
+
     if (this.selectedLimit === 0 && preflight.eligible > UNCAPPED_WARNING_THRESHOLD) {
       contentEl.createDiv({
         cls: "decisions-warning-box",
@@ -518,9 +543,18 @@ export class BulkRunConfigModal extends Modal {
     const cancelBtn = footer.createEl("button", { text: "Cancel" });
     cancelBtn.addEventListener("click", () => this.close());
 
+    const targetCount =
+      this.selectedLimit > 0
+        ? Math.min(this.selectedLimit, preflight.eligible)
+        : preflight.eligible;
+    const startLabel = this.skipDryRun
+      ? `Apply now (${targetCount} ${targetCount === 1 ? "note" : "notes"})`
+      : this.selectedLimit > 0
+        ? `Run dry run (${targetCount} ${targetCount === 1 ? "note" : "notes"})`
+        : `Run dry run (all ${preflight.eligible} ${preflight.eligible === 1 ? "note" : "notes"})`;
     const startBtn = footer.createEl("button", {
-      text: "Run dry run sample",
-      cls: "mod-cta",
+      text: startLabel,
+      cls: this.skipDryRun ? "mod-warning" : "mod-cta",
     });
     startBtn.disabled = preflight.eligible === 0 || this.isInvalidCustomRange();
     startBtn.addEventListener("click", () => {
@@ -532,6 +566,7 @@ export class BulkRunConfigModal extends Modal {
         existingMode: this.existingMode,
         triageMode: this.triageMode,
         timeRange: this.buildTimeRange(),
+        skipDryRun: this.skipDryRun,
       };
       this.close();
       this.onStart(opts);
@@ -639,9 +674,179 @@ export class BulkDryRunProgressModal extends Modal {
   }
 }
 
+export interface BulkApplyProgressParams {
+  approvedSampleItems?: DryRunFileItem[];
+  runOptions: BulkRunOptions;
+  excludePaths?: ReadonlySet<string>;
+  thresholdOverrides?: ReadonlyMap<string, number>;
+  fieldThresholdOverrides?: ReadonlyMap<string, number>;
+  remainingEstimate?: number;
+}
+
+export class BulkApplyProgressModal extends Modal {
+  private readonly runner: DecisionsRunner;
+  private readonly config: DecisionsConfig;
+  private readonly params: BulkApplyProgressParams;
+  private readonly onComplete: () => void;
+  private readonly abortController = new AbortController();
+  private finished = false;
+
+  constructor(
+    app: App,
+    runner: DecisionsRunner,
+    config: DecisionsConfig,
+    params: BulkApplyProgressParams,
+    onComplete: () => void
+  ) {
+    super(app);
+    this.runner = runner;
+    this.config = config;
+    this.params = params;
+    this.onComplete = onComplete;
+  }
+
+  onOpen(): void {
+    const { contentEl, modalEl } = this;
+    modalEl.addClass("decisions-bulk-modal");
+    contentEl.empty();
+
+    contentEl.createEl("h2", { text: "Applying classifications…" });
+    const statusEl = contentEl.createDiv({
+      cls: "decisions-preview-meta",
+      text: "Preparing notes…",
+    });
+
+    const track = contentEl.createDiv({ cls: "decisions-progress-track" });
+    const fill = track.createDiv({ cls: "decisions-progress-fill" });
+
+    const currentEl = contentEl.createDiv({
+      cls: "decisions-preview-meta",
+      text: "",
+    });
+
+    const footer = contentEl.createDiv({ cls: "decisions-preview-footer" });
+    const stopBtn = footer.createEl("button", { text: "Stop" });
+    stopBtn.addEventListener("click", () => {
+      stopBtn.disabled = true;
+      stopBtn.setText("Stopping…");
+      this.abortController.abort();
+    });
+
+    void this.run(statusEl, fill, currentEl);
+  }
+
+  private async run(
+    statusEl: HTMLElement,
+    fill: HTMLElement,
+    currentEl: HTMLElement
+  ): Promise<void> {
+    const sampleItems = this.params.approvedSampleItems ?? [];
+    const { runOptions } = this.params;
+    const totalExpected =
+      sampleItems.length +
+      (this.params.remainingEstimate ?? (runOptions.limit > 0 ? runOptions.limit : 0));
+
+    let totalApplied = 0;
+    let totalStale = 0;
+    let totalErrors = 0;
+    let cancelled = false;
+
+    try {
+      if (sampleItems.length > 0) {
+        statusEl.setText(`Applying dry-run sample (0 / ${sampleItems.length})…`);
+        const sampleSummary = await this.runner.applyApprovedItems(
+          sampleItems,
+          (done, total, path) => {
+            statusEl.setText(`Applying dry-run sample (${done} / ${total})…`);
+            currentEl.setText(path);
+            const denom = totalExpected > 0 ? totalExpected : total;
+            fill.style.width = `${Math.round(Math.min(1, done / denom) * 100)}%`;
+          }
+        );
+        totalApplied += sampleSummary.applied;
+        totalStale += sampleSummary.skippedStale.length;
+        totalErrors += sampleSummary.errors.length;
+      }
+
+      if (this.abortController.signal.aborted) {
+        cancelled = true;
+      } else {
+        const remainingLimit = runOptions.skipDryRun ? runOptions.limit : 0;
+        const runSummary = await this.runner.runBulkApply({
+          rulesetId: runOptions.rulesetId,
+          onlyField: runOptions.onlyField,
+          limit: remainingLimit,
+          force: runOptions.force,
+          existingMode: runOptions.existingMode,
+          triageMode: runOptions.triageMode,
+          timeRange: runOptions.timeRange,
+          config: this.config,
+          signal: this.abortController.signal,
+          excludePaths: this.params.excludePaths,
+          thresholdOverrides: this.params.thresholdOverrides,
+          fieldThresholdOverrides: this.params.fieldThresholdOverrides,
+          onProgress: (p) => {
+            const doneTotal = totalApplied + p.applied;
+            const denom =
+              totalExpected > 0
+                ? totalExpected
+                : p.cap !== null && p.cap > 0
+                  ? p.cap
+                  : p.totalCandidates;
+            statusEl.setText(
+              `Applied ${doneTotal}${denom > 0 ? ` / ${denom}` : ""} · Scanned ${p.scanned} of ${p.totalCandidates}`
+            );
+            currentEl.setText(p.currentPath);
+            if (denom > 0) {
+              const progressVal =
+                totalExpected > 0
+                  ? doneTotal
+                  : p.cap !== null && p.cap > 0
+                    ? p.applied
+                    : p.scanned;
+              fill.style.width = `${Math.round(Math.min(1, progressVal / denom) * 100)}%`;
+            }
+          },
+        });
+        totalApplied += runSummary.applied;
+        totalErrors += runSummary.errors.length;
+        cancelled = runSummary.cancelled;
+      }
+
+      const parts = [`Applied ${totalApplied} note(s)`];
+      if (totalStale > 0) {
+        parts.push(`skipped ${totalStale} modified since dry run`);
+      }
+      if (totalErrors > 0) {
+        parts.push(`${totalErrors} error(s)`);
+      }
+      if (cancelled) {
+        parts.push("stopped early");
+      }
+      new Notice(`Decisions: ${parts.join(", ")}.`, 7000);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      new Notice(`Decisions bulk apply failed: ${message}`);
+    } finally {
+      this.finished = true;
+      this.close();
+      this.onComplete();
+    }
+  }
+
+  onClose(): void {
+    if (!this.finished) {
+      this.abortController.abort();
+    }
+    this.contentEl.empty();
+  }
+}
+
 export class BulkReviewModal extends Modal {
   private readonly runner: DecisionsRunner;
   private readonly result: BulkDryRunResult;
+  private readonly config: DecisionsConfig;
+  private readonly runOptions: BulkRunOptions;
   private readonly onRulesetUpdated?: () => void;
   private readonly selectedPaths = new Set<string>();
   private readonly checkedOverwrites = new Map<string, Set<string>>();
@@ -678,11 +883,15 @@ export class BulkReviewModal extends Modal {
     app: App,
     runner: DecisionsRunner,
     result: BulkDryRunResult,
+    config: DecisionsConfig,
+    runOptions: BulkRunOptions,
     onRulesetUpdated?: () => void
   ) {
     super(app);
     this.runner = runner;
     this.result = result;
+    this.config = config;
+    this.runOptions = runOptions;
     this.onRulesetUpdated = onRulesetUpdated;
     this.triageMode = result.defaultTriageMode ?? "skip_flags";
     for (const item of result.items) {
@@ -1087,7 +1296,7 @@ export class BulkReviewModal extends Modal {
     if (this.result.remainingAfterCap > 0) {
       contentEl.createDiv({
         cls: "decisions-preview-meta",
-        text: `${this.result.remainingAfterCap} more matching notes weren't included in this sample — run again after approving to continue.`,
+        text: `${this.result.remainingAfterCap} more matching notes weren't included in this sample — use "Apply dry run + remaining" below to classify them with your current settings.`,
       });
     }
 
@@ -1335,24 +1544,37 @@ export class BulkReviewModal extends Modal {
     const cancelBtn = footerBtns.createEl("button", { text: "Cancel" });
     cancelBtn.addEventListener("click", () => this.close());
 
-    const applyBtn = footerBtns.createEl("button", {
-      text: `Approve & Apply (${this.selectedPaths.size} selected)`,
-      cls: "mod-cta",
-    });
-    applyBtn.disabled = this.selectedPaths.size === 0;
-    applyBtn.addEventListener("click", async () => {
+    const persistThresholdsIfChecked = async (): Promise<number> => {
+      if (!this.saveThresholdsOnApprove) return 0;
+      const pendingChanges = this.getAllModifiedThresholdChanges();
+      let savedCount = 0;
+      for (const change of pendingChanges) {
+        const ok = await this.saveThresholdChange(
+          change.rulesetId,
+          change.nextValue,
+          change.overrideKind,
+          change.overrideKey,
+          change.field
+        );
+        if (ok) savedCount += 1;
+      }
+      return savedCount;
+    };
+
+    const runSampleOnlyApply = async (btn: HTMLButtonElement): Promise<void> => {
       const approved = this.result.items
         .filter((item) => this.selectedPaths.has(item.path))
         .map((item) => this.getAdjustedItem(item));
       if (approved.length === 0) return;
 
-      applyBtn.disabled = true;
-      applyBtn.setText(`Applying 0/${approved.length}…`);
+      const idleText = btn.getText();
+      btn.disabled = true;
+      btn.setText(`Applying 0/${approved.length}…`);
       try {
         const summary = await this.runner.applyApprovedItems(
           approved,
           (done, total) => {
-            applyBtn.setText(`Applying ${done}/${total}…`);
+            btn.setText(`Applying ${done}/${total}…`);
           }
         );
         const parts = [`Applied ${summary.applied} note(s)`];
@@ -1362,32 +1584,83 @@ export class BulkReviewModal extends Modal {
         if (summary.errors.length > 0) {
           parts.push(`${summary.errors.length} error(s)`);
         }
-        if (this.saveThresholdsOnApprove) {
-          const pendingChanges = this.getAllModifiedThresholdChanges();
-          let savedCount = 0;
-          for (const change of pendingChanges) {
-            const ok = await this.saveThresholdChange(
-              change.rulesetId,
-              change.nextValue,
-              change.overrideKind,
-              change.overrideKey,
-              change.field
-            );
-            if (ok) savedCount += 1;
-          }
-          if (savedCount > 0) {
-            parts.push(`saved ${savedCount} threshold change(s)`);
-          }
+        const savedCount = await persistThresholdsIfChecked();
+        if (savedCount > 0) {
+          parts.push(`saved ${savedCount} threshold change(s)`);
         }
         new Notice(`Decisions: ${parts.join(", ")}.`, 7000);
         this.close();
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         new Notice(`Bulk apply failed: ${message}`);
-        applyBtn.disabled = false;
-        applyBtn.setText(`Approve & Apply (${this.selectedPaths.size} selected)`);
+        btn.disabled = false;
+        btn.setText(idleText);
       }
-    });
+    };
+
+    if (this.result.remainingAfterCap > 0) {
+      const sampleBtn = footerBtns.createEl("button", {
+        text: `Apply dry run (${this.selectedPaths.size})`,
+      });
+      sampleBtn.disabled = this.selectedPaths.size === 0;
+      sampleBtn.addEventListener("click", async () => {
+        await runSampleOnlyApply(sampleBtn);
+      });
+
+      const remainingLabel =
+        this.selectedPaths.size > 0
+          ? `Apply dry run + ${this.result.remainingAfterCap} remaining`
+          : `Apply ${this.result.remainingAfterCap} remaining`;
+      const applyAllBtn = footerBtns.createEl("button", {
+        text: remainingLabel,
+        cls: "mod-cta",
+      });
+      applyAllBtn.addEventListener("click", async () => {
+        applyAllBtn.disabled = true;
+        sampleBtn.disabled = true;
+        const savedCount = await persistThresholdsIfChecked();
+        if (savedCount > 0) {
+          new Notice(`Decisions: saved ${savedCount} threshold change(s).`);
+        }
+        const approved = this.result.items
+          .filter((item) => this.selectedPaths.has(item.path))
+          .map((item) => this.getAdjustedItem(item));
+        const excludePaths = new Set(this.result.items.map((item) => item.path));
+        const thresholdOverrides = new Map(this.thresholdOverrides);
+        const fieldThresholdOverrides = new Map(this.fieldThresholdOverrides);
+        const nextRunOptions: BulkRunOptions = {
+          ...this.runOptions,
+          triageMode: this.triageMode,
+          skipDryRun: false,
+        };
+        this.close();
+        new BulkApplyProgressModal(
+          this.app,
+          this.runner,
+          this.config,
+          {
+            approvedSampleItems: approved,
+            runOptions: nextRunOptions,
+            excludePaths,
+            thresholdOverrides,
+            fieldThresholdOverrides,
+            remainingEstimate: this.result.remainingAfterCap,
+          },
+          () => {
+            this.onRulesetUpdated?.();
+          }
+        ).open();
+      });
+    } else {
+      const applyBtn = footerBtns.createEl("button", {
+        text: `Apply (${this.selectedPaths.size} selected)`,
+        cls: "mod-cta",
+      });
+      applyBtn.disabled = this.selectedPaths.size === 0;
+      applyBtn.addEventListener("click", async () => {
+        await runSampleOnlyApply(applyBtn);
+      });
+    }
   }
 
   private jumpToNote(path: string): void {

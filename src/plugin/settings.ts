@@ -59,6 +59,36 @@ export function resolveApiKey(app: App, secretId: string): string {
   return storage?.getSecret(id)?.trim() ?? "";
 }
 
+async function ensureParentFolders(app: App, filePath: string): Promise<void> {
+  const parts = filePath.split("/").slice(0, -1).filter(Boolean);
+  let current = "";
+  for (const part of parts) {
+    current = current ? `${current}/${part}` : part;
+    if (!app.vault.getAbstractFileByPath(current)) {
+      await app.vault.createFolder(current);
+    }
+  }
+}
+
+export async function createStarterRuleset(
+  app: App,
+  rawPath: string
+): Promise<{ created: boolean; path: string }> {
+  const path = rawPath.trim() || "decision-plugin.md";
+  const existing = app.vault.getAbstractFileByPath(path);
+  if (existing) {
+    return { created: false, path };
+  }
+  await ensureParentFolders(app, path);
+  const lower = path.toLowerCase();
+  const starter =
+    lower.endsWith(".yaml") || lower.endsWith(".yml")
+      ? STARTER_RULESET_YAML
+      : STARTER_RULESET_MARKDOWN;
+  await app.vault.create(path, starter);
+  return { created: true, path };
+}
+
 export const STARTER_RULESET_MARKDOWN = `---
 model: gemini-decision-2
 ---

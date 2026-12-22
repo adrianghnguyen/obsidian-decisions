@@ -8,23 +8,11 @@ import {
 } from "./agent-skill";
 import { RulesetFileModal, RulesetFileSuggest } from "./file-suggest";
 import {
+  createStarterRuleset,
   getDeviceAutoRunEnabled,
   setDeviceAutoRunEnabled,
-  STARTER_RULESET_MARKDOWN,
-  STARTER_RULESET_YAML,
   YAML_SNIPPET_TEMPLATES,
 } from "./settings";
-
-async function ensureParentFolders(app: App, filePath: string): Promise<void> {
-  const parts = filePath.split("/").slice(0, -1).filter(Boolean);
-  let current = "";
-  for (const part of parts) {
-    current = current ? `${current}/${part}` : part;
-    if (!app.vault.getAbstractFileByPath(current)) {
-      await app.vault.createFolder(current);
-    }
-  }
-}
 
 export class DecisionsSettingTab extends PluginSettingTab {
   private readonly plugin: DecisionsPlugin;
@@ -154,21 +142,17 @@ export class DecisionsSettingTab extends PluginSettingTab {
       )
       .addButton((button) =>
         button.setButtonText("Create example").onClick(async () => {
-          const path = this.plugin.settings.rulesetPath.trim() || "decision-plugin.md";
-          const existing = this.app.vault.getAbstractFileByPath(path);
-          if (existing) {
-            new Notice(`File already exists at "${path}".`);
+          const outcome = await createStarterRuleset(
+            this.app,
+            this.plugin.settings.rulesetPath
+          );
+          if (!outcome.created) {
+            new Notice(`File already exists at "${outcome.path}".`);
             return;
           }
-          await ensureParentFolders(this.app, path);
-          const lower = path.toLowerCase();
-          const starter =
-            lower.endsWith(".yaml") || lower.endsWith(".yml")
-              ? STARTER_RULESET_YAML
-              : STARTER_RULESET_MARKDOWN;
-          await this.app.vault.create(path, starter);
-          await this.app.workspace.openLinkText(path, "", true);
-          new Notice(`Created starter ruleset at "${path}".`);
+          await this.app.workspace.openLinkText(outcome.path, "", true);
+          void this.plugin.refreshConfig();
+          new Notice(`Created starter ruleset at "${outcome.path}".`);
         })
       );
 

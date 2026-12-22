@@ -1,6 +1,10 @@
 import { TFile, type App } from "obsidian";
 import { DecisionsClient } from "../core/decisions-client";
-import { applyDefaultTriageModes } from "../core/diff";
+import {
+  applyDefaultTriageModes,
+  applyThresholdOverride,
+  applyTriageMode,
+} from "../core/diff";
 import {
   buildQuestionsForRuleset,
   evaluateRulesetResponse,
@@ -137,6 +141,27 @@ export interface ActiveRulesetStatus {
 export interface BulkApplySummary {
   applied: number;
   skippedStale: string[];
+  errors: Array<{ path: string; message: string }>;
+}
+
+export interface BulkApplyRunProgress {
+  scanned: number;
+  totalCandidates: number;
+  applied: number;
+  skipped: number;
+  errors: number;
+  cap: number | null;
+  currentPath: string;
+}
+
+export interface BulkApplyRunSummary {
+  applied: number;
+  skippedUpToDate: number;
+  skippedCooldown: number;
+  skippedOptOut: number;
+  skippedFiltered: number;
+  skippedExcluded: number;
+  cancelled: boolean;
   errors: Array<{ path: string; message: string }>;
 }
 
@@ -891,6 +916,239 @@ export class DecisionsRunner {
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         summary.errors.push({ path: item.path, message });
+      }
+    }
+
+    return summary;
+  }
+
+  async runBulkApply(options?: {
+    rulesetId?: string;
+    onlyField?: string;
+    fieldsFilter?: string[];
+    existingMode?: ExistingValueMode;
+    triageMode?: TriageMode;
+    timeRange?: BulkTimeRange;
+    respectOptOut?: boolean;
+    limit?: number;
+    force?: boolean;
+    config?: DecisionsConfig;
+    signal?: AbortSignal;
+    onProgress?: (progress: BulkApplyRunProgress) => void;
+    excludePaths?: ReadonlySet<string>;
+    thresholdOverrides?: ReadonlyMap<string, number>;
+    fieldThresholdOverrides?: ReadonlyMap<string, number>;
+  }): Promise<BulkApplyRunSummary> {
+    const requestedExistingMode: ExistingValueMode =
+      options?.existingMode ?? "respect_rules";
+    const effectiveExistingMode: ExistingValueMode =
+      requestedExistingMode === "review_overwrites"
+        ? "respect_rules"
+        : requestedExistingMode;
+    const fieldsSet = resolveFieldsFilterSet(options?.onlyField, options?.fieldsFilter);
+    const fieldsFilter = fieldsSet ? Array.from(fieldsSet) : undefined;
+
+    let config = options?.config;
+    if (!config) {
+      const loaded = await this.loadConfig();
+      if (!loaded.config) {
+        throw new Error(loaded.errors.join("\n"));
+      }
+      config = loaded.config;
+    }
+
+    const settings = this.getSettings();
+    const cooldownMs = Math.max(0, settings.cooldownSeconds) * 1000;
+    const now = Date.now();
+    const cap =
+      options?.limit !== undefined && options.limit > 0 ? options.limit : null;
+
+    const matchedFiles = this.app.vault.getMarkdownFiles().filter((file) => {
+      const matched = this.matchRulesetsForPath(file.path, config);
+      if (options?.rulesetId) {
+        return matched.some(([id]) => id === options.rulesetId);
+      }
+      return matched.length > 0;
+    });
+
+    if (options?.timeRange && options.timeRange.preset !== "all") {
+      const range = options.timeRange;
+      matchedFiles.sort((a, b) => {
+        const fmA = this.app.metadataCache.getFileCache(a)?.frontmatter;
+        const fmB = this.app.metadataCache.getFileCache(b)?.frontmatter;
+        const dateA =
+          resolveNoteDateUtc({
+            filePath: a.path,
+            frontmatter: fmA,
+            fileMtime: a.stat.mtime,
+            source: range.source,
+            frontmatterField: range.frontmatterField,
+          }) ?? a.stat.mtime;
+        const dateB =
+          resolveNoteDateUtc({
+            filePath: b.path,
+            frontmatter: fmB,
+            fileMtime: b.stat.mtime,
+            source: range.source,
+            frontmatterField: range.frontmatterField,
+          }) ?? b.stat.mtime;
+        return dateB - dateA;
+      });
+    }
+
+    const summary: BulkApplyRunSummary = {
+      applied: 0,
+      skippedUpToDate: 0,
+      skippedCooldown: 0,
+      skippedOptOut: 0,
+      skippedFiltered: 0,
+      skippedExcluded: 0,
+      cancelled: false,
+      errors: [],
+    };
+
+    const hasThresholdOverrides =
+      (options?.thresholdOverrides !== undefined &&
+        options.thresholdOverrides.size > 0) ||
+      (options?.fieldThresholdOverrides !== undefined &&
+        options.fieldThresholdOverrides.size > 0);
+
+    const rulesetPath = settings.rulesetPath;
+
+    for (let i = 0; i < matchedFiles.length; i += 1) {
+      if (options?.signal?.aborted) {
+        summary.cancelled = true;
+        break;
+      }
+      if (cap !== null && summary.applied >= cap) {
+        break;
+      }
+
+      const file = matchedFiles[i];
+      const totalSkipped = () =>
+        summary.skippedUpToDate +
+        summary.skippedCooldown +
+        summary.skippedOptOut +
+        summary.skippedFiltered +
+        summary.skippedExcluded;
+
+      options?.onProgress?.({
+        scanned: i + 1,
+        totalCandidates: matchedFiles.length,
+        applied: summary.applied,
+        skipped: totalSkipped(),
+        errors: summary.errors.length,
+        cap,
+        currentPath: file.path,
+      });
+
+      if (options?.signal?.aborted) {
+        summary.cancelled = true;
+        break;
+      }
+
+      if (options?.excludePaths?.has(file.path)) {
+        summary.skippedExcluded += 1;
+        continue;
+      }
+
+      if (!options?.force && cooldownMs > 0 && now - file.stat.mtime < cooldownMs) {
+        summary.skippedCooldown += 1;
+        continue;
+      }
+
+      let matched = this.matchRulesetsForPath(file.path, config);
+      if (options?.rulesetId) {
+        matched = matched.filter(([id]) => id === options.rulesetId);
+      }
+      if (matched.length === 0) {
+        continue;
+      }
+
+      const frontmatterSnapshot: Record<string, unknown> = {
+        ...(this.app.metadataCache.getFileCache(file)?.frontmatter ?? {}),
+      };
+
+      if ((options?.respectOptOut || !options?.force) && isNoteSkipped(frontmatterSnapshot)) {
+        summary.skippedOptOut += 1;
+        continue;
+      }
+
+      const eligibleMatched = matched.filter(([, ruleset]) =>
+        evaluateRulesetEligibility({
+          filePath: file.path,
+          frontmatter: frontmatterSnapshot,
+          ruleset,
+          globalConfig: config,
+          ignoredPath: rulesetPath,
+          fileMtime: file.stat.mtime,
+        }).eligible
+      );
+      if (eligibleMatched.length === 0) {
+        summary.skippedFiltered += 1;
+        continue;
+      }
+
+      if (
+        options?.timeRange &&
+        options.timeRange.preset !== "all" &&
+        !matchesBulkTimeRange({
+          filePath: file.path,
+          frontmatter: frontmatterSnapshot,
+          fileMtime: file.stat.mtime,
+          range: options.timeRange,
+        })
+      ) {
+        summary.skippedFiltered += 1;
+        continue;
+      }
+
+      const content = await this.app.vault.cachedRead(file);
+      const bodyHash = await hashBody(content);
+      const hasPending = eligibleMatched.some(([id, ruleset]) => {
+        if (options?.force || fieldsFilter) return true;
+        const hashForStamp = ruleset.track_body_hash === false ? undefined : bodyHash;
+        return !hasMatchingStamp(frontmatterSnapshot, id, ruleset.version, hashForStamp);
+      });
+
+      if (!hasPending) {
+        summary.skippedUpToDate += 1;
+        continue;
+      }
+
+      try {
+        const evalResult = await this.evaluateFile(file, {
+          force: options?.force,
+          respectOptOut: options?.respectOptOut,
+          fieldsFilter,
+          existingMode: effectiveExistingMode,
+          rulesetId: options?.rulesetId,
+          config,
+        });
+
+        if (evalResult.plans.length === 0) {
+          summary.skippedUpToDate += 1;
+          continue;
+        }
+
+        let plans = hasThresholdOverrides
+          ? applyThresholdOverride(
+              evalResult.plans,
+              options?.thresholdOverrides ?? new Map(),
+              effectiveExistingMode,
+              options?.fieldThresholdOverrides
+            )
+          : evalResult.plans;
+
+        plans = options?.triageMode
+          ? applyTriageMode(plans, options.triageMode)
+          : applyDefaultTriageModes(plans);
+
+        await this.applyPlans(file, plans);
+        summary.applied += 1;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        summary.errors.push({ path: file.path, message });
       }
     }
 
