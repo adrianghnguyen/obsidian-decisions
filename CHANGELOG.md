@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## 0.7.0
+
+Added time-range filtering for bulk dry runs, relative YAML date expressions, and a copyable Time range template in Settings.
+
+- Added **Time range** filtering to the bulk dry-run setup modal (`All time`, `Last 7 days`, `Last 30 days`, `Last 90 days`, `This year`, `Custom range…` with native date pickers), live `outside time range` preflight count, newest-first sorting for capped runs, and configurable **Date source** (`Auto`, filename `YYYY-MM-DD`, frontmatter property, or file modified time).
+- Added relative date expressions (`"today"`, `"yesterday"`, `"-7d"`, `"-30d"`, `"-2w"`, `"-3m"`, `"-1y"`, `"+3d"`) and virtual `$date`, `$filename_date`, `$mtime` filter keys for YAML `where` / `exclude_where` clauses.
+- Added a dedicated copyable **Time range** YAML template tab in Settings and updated the Filters template example.
+
 ## 0.6.1
 
 Replaced the visual Rule Builder with copyable YAML templates and fixed Settings tab overflow.
