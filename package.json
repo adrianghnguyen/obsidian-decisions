@@ -1,6 +1,6 @@
 {
   "name": "obsidian-decisions",
-  "version": "0.8.0-beta.2",
+  "version": "0.8.0-beta.3",
   "private": true,
   "description": "Classify and enrich Obsidian notes using YAML-defined rulesets and Google's Gemini Decisions API.",
   "main": "main.js",

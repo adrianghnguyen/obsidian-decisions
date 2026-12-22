@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## 0.8.0-beta.3
+
+Added canonical ruleset hashing, 4-state stamp detection, optional YAML `version`, and minimal colored status dots with hover tooltips.
+
+- Added `hashRuleset` (canonical SHA-256 over semantic ruleset fields, ignoring filters/comments/version/key-order) and `#<ruleHash8>` stamps (`<id>@v<version>#<ruleHash8>[:<bodyHash8>]`). Legacy stamps without `#ruleHash` stay `up_to_date` until the note body changes or manual `version` is bumped.
+- Made `version:` optional in ruleset YAML (defaults to `1`; validated as positive integer if provided).
+- Added **`Include notes with outdated rule`** toggle (default on) in **Bulk classify** to optionally skip `rule_changed` notes and only process new or edited notes.
+- Replaced text state badges in the status-bar popover/picker with minimal colored status dots (green = up to date, blue = new, orange = note edited, purple = ruleset changed, hollow ring = filtered/opted out, gray = no match) with descriptive hover tooltips.
+
 ## 0.8.0-beta.2
 
 Added an optional **Randomize sample** toggle for capped bulk dry runs.
