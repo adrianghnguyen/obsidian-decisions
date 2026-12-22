@@ -251,3 +251,77 @@ describe("DecisionsRunner.runBulkApply", () => {
     expect(mockTransport).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("DecisionsRunner.runBulkDryRun randomize", () => {
+  beforeEach(() => {
+    mockTransport.mockReset();
+    mockTransport.mockResolvedValue({
+      status: 200,
+      text: JSON.stringify({
+        answers: {
+          flag: { type: "noul", noul: 0.9, confidence: 0.9 },
+        },
+      }),
+    });
+  });
+
+  const baseConfig: DecisionsConfig = {
+    rulesets: {
+      demo: {
+        glob: "Notes/**/*.md",
+        version: 1,
+        auto_apply_threshold: 0.8,
+        fields: {
+          flag: {
+            type: "noul",
+            instructions: "Check?",
+            write_mode: "fill_if_empty",
+          },
+        },
+      },
+    },
+  };
+
+  it("shuffles matched files deterministically and reports remainingAfterCap", async () => {
+    const files = ["a", "b", "c", "d", "e"].map((name) => makeFile(`Notes/${name}.md`));
+    const { runner } = makeHarness(files.map((file) => ({ file })));
+
+    // rng always returns 0 -> Fisher-Yates rotates [a,b,c,d,e] -> [b,c,d,e,a]
+    const result = await runner.runBulkDryRun({
+      config: baseConfig,
+      limit: 2,
+      randomize: true,
+      rng: () => 0,
+    });
+
+    expect(result.items.map((i) => i.path)).toEqual(["Notes/b.md", "Notes/c.md"]);
+    expect(result.remainingAfterCap).toBe(3);
+  });
+
+  it("filters by timeRange while keeping randomized sample order", async () => {
+    const today = new Date();
+    const fmt = (d: Date) => d.toISOString().slice(0, 10);
+    const oldDate = new Date(today.getTime() - 40 * 86_400_000);
+
+    const files = [
+      { file: makeFile("Notes/old.md"), frontmatter: { "file-created": fmt(oldDate) } },
+      { file: makeFile("Notes/r1.md"), frontmatter: { "file-created": fmt(today) } },
+      { file: makeFile("Notes/r2.md"), frontmatter: { "file-created": fmt(today) } },
+      { file: makeFile("Notes/r3.md"), frontmatter: { "file-created": fmt(today) } },
+    ];
+    const { runner } = makeHarness(files);
+
+    // rng = 0 rotates [old, r1, r2, r3] -> [r1, r2, r3, old]; old is filtered out.
+    const result = await runner.runBulkDryRun({
+      config: baseConfig,
+      limit: 2,
+      randomize: true,
+      rng: () => 0,
+      timeRange: { preset: "last_7d", source: "frontmatter", frontmatterField: "file-created" },
+    });
+
+    expect(result.items.map((i) => i.path)).toEqual(["Notes/r1.md", "Notes/r2.md"]);
+    expect(result.remainingAfterCap).toBe(1);
+    expect(result.skippedFiltered).toBe(1);
+  });
+});

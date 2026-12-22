@@ -644,6 +644,8 @@ export class DecisionsRunner {
     timeRange?: BulkTimeRange;
     respectOptOut?: boolean;
     limit?: number;
+    randomize?: boolean;
+    rng?: () => number;
     force?: boolean;
     config?: DecisionsConfig;
     signal?: AbortSignal;
@@ -676,7 +678,13 @@ export class DecisionsRunner {
       return matched.length > 0;
     });
 
-    if (options?.timeRange && options.timeRange.preset !== "all") {
+    if (options?.randomize) {
+      const rand = options.rng ?? Math.random;
+      for (let i = matchedFiles.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(rand() * (i + 1));
+        [matchedFiles[i], matchedFiles[j]] = [matchedFiles[j], matchedFiles[i]];
+      }
+    } else if (options?.timeRange && options.timeRange.preset !== "all") {
       const range = options.timeRange;
       matchedFiles.sort((a, b) => {
         const fmA = this.app.metadataCache.getFileCache(a)?.frontmatter;
