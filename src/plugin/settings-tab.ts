@@ -12,6 +12,7 @@ import {
   setDeviceAutoRunEnabled,
   STARTER_RULESET_MARKDOWN,
   STARTER_RULESET_YAML,
+  YAML_SNIPPET_TEMPLATES,
 } from "./settings";
 
 async function ensureParentFolders(app: App, filePath: string): Promise<void> {
@@ -73,6 +74,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
     let rulesetInputEl: HTMLInputElement | null = null;
 
     new Setting(containerEl)
+      .setClass("decisions-settings-wrap")
       .setName("Ruleset file path")
       .setDesc(
         "Note in your vault containing your classification rules (.md or .yaml). Syncs across devices."
@@ -105,11 +107,29 @@ export class DecisionsSettingTab extends PluginSettingTab {
             void this.plugin.refreshConfig();
           }).open();
         })
+      );
+
+    new Setting(containerEl)
+      .setClass("decisions-settings-wrap")
+      .setName("Ruleset actions")
+      .setDesc(
+        "Open your ruleset note, check for errors, or create a starter file."
       )
       .addButton((button) =>
-        button.setButtonText("Open rule builder").onClick(() => {
-          void this.plugin.openRuleBuilder();
-        })
+        button
+          .setButtonText("Open ruleset")
+          .setCta()
+          .onClick(async () => {
+            const path = this.plugin.settings.rulesetPath.trim() || "decision-plugin.md";
+            const existing = this.app.vault.getAbstractFileByPath(path);
+            if (!existing) {
+              new Notice(
+                `No ruleset file found at "${path}". Click "Create example" to start one.`
+              );
+              return;
+            }
+            await this.app.workspace.openLinkText(path, "", true);
+          })
       )
       .addButton((button) =>
         button.setButtonText("Check rules").onClick(async () => {
@@ -152,8 +172,12 @@ export class DecisionsSettingTab extends PluginSettingTab {
         })
       );
 
-    // Move validation output immediately below the ruleset path setting
+    // Move validation output immediately below Ruleset actions
     containerEl.appendChild(validationContainer);
+
+    // Copyable YAML templates for every rule type & filter block
+    new Setting(containerEl).setName("YAML templates").setHeading();
+    this.renderYamlTemplatesCard(containerEl);
 
     new Setting(containerEl).setName("Automation & multi-device safety").setHeading();
 
@@ -255,6 +279,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName("Agent & CLI integration").setHeading();
 
     new Setting(containerEl)
+      .setClass("decisions-settings-wrap")
       .setName("Agent skill")
       .setDesc(
         `Install the bundled SKILL.md to ${VAULT_AGENT_SKILL_PATH} (auto-discovered vault-wide by AI agents). Pairs with \`obsidian decisions:help\`, \`decisions:validate\`, and \`decisions:dry-run\`.`
@@ -297,5 +322,77 @@ export class DecisionsSettingTab extends PluginSettingTab {
           await this.plugin.saveSettings();
         })
       );
+  }
+
+  private renderYamlTemplatesCard(containerEl: HTMLElement): void {
+    const card = containerEl.createDiv({ cls: "decisions-yaml-card" });
+    const tabsEl = card.createDiv({
+      cls: "decisions-yaml-tabs",
+      attr: { role: "tablist", "aria-label": "YAML rule templates" },
+    });
+    const headerEl = card.createDiv({ cls: "decisions-yaml-header" });
+    const metaEl = headerEl.createDiv({ cls: "decisions-yaml-meta" });
+    const summaryEl = metaEl.createDiv({ cls: "decisions-yaml-summary" });
+    const hintEl = metaEl.createDiv({ cls: "decisions-yaml-hint" });
+
+    let resetTimer: number | null = null;
+    let activeTemplate = YAML_SNIPPET_TEMPLATES[0];
+
+    const copyBtn = headerEl.createEl("button", {
+      text: "Copy YAML",
+      cls: "mod-cta decisions-yaml-copy-btn",
+      attr: { type: "button" },
+    });
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(activeTemplate.yaml);
+        new Notice(`Copied ${activeTemplate.label} YAML template.`);
+        copyBtn.setText("Copied!");
+        if (resetTimer !== null) window.clearTimeout(resetTimer);
+        resetTimer = window.setTimeout(() => {
+          copyBtn.setText("Copy YAML");
+          resetTimer = null;
+        }, 1600);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        new Notice(`Failed to copy YAML: ${message}`);
+      }
+    });
+
+    const preEl = card.createEl("pre", { cls: "decisions-yaml-code" });
+    const codeEl = preEl.createEl("code");
+    const tabBtns = new Map<string, HTMLButtonElement>();
+
+    const selectTemplate = (templateId: string): void => {
+      const next =
+        YAML_SNIPPET_TEMPLATES.find((t) => t.id === templateId) ??
+        YAML_SNIPPET_TEMPLATES[0];
+      activeTemplate = next;
+      for (const [id, btn] of tabBtns.entries()) {
+        const isActive = id === next.id;
+        btn.toggleClass("is-active", isActive);
+        btn.setAttr("aria-selected", String(isActive));
+      }
+      summaryEl.setText(next.summary);
+      hintEl.setText(next.pasteHint);
+      codeEl.setText(next.yaml);
+      if (resetTimer !== null) {
+        window.clearTimeout(resetTimer);
+        resetTimer = null;
+      }
+      copyBtn.setText("Copy YAML");
+    };
+
+    for (const tpl of YAML_SNIPPET_TEMPLATES) {
+      const btn = tabsEl.createEl("button", {
+        text: tpl.label,
+        cls: "decisions-yaml-tab",
+        attr: { type: "button", role: "tab", "aria-selected": "false" },
+      });
+      btn.addEventListener("click", () => selectTemplate(tpl.id));
+      tabBtns.set(tpl.id, btn);
+    }
+
+    selectTemplate(YAML_SNIPPET_TEMPLATES[0].id);
   }
 }

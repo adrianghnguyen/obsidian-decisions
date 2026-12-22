@@ -211,3 +211,128 @@ rulesets:
         "#howto": "Step-by-step instructions, commands, or troubleshooting"
         "#buy": "Something to purchase or compare before buying"
 `;
+
+export interface YamlSnippetTemplate {
+  id: string;
+  label: string;
+  summary: string;
+  pasteHint: string;
+  kind: "document" | "field" | "ruleset_section";
+  yaml: string;
+}
+
+export const YAML_SNIPPET_TEMPLATES: readonly YamlSnippetTemplate[] = [
+  {
+    id: "ruleset",
+    label: "Ruleset",
+    summary: "Complete fenced YAML ruleset block to start a new rule in your ruleset note.",
+    pasteHint: "Paste anywhere in your .md ruleset note.",
+    kind: "document",
+    yaml: `\`\`\`yaml
+my-ruleset:
+  glob: "Notes/*.md"
+  version: 1
+  auto_apply_threshold: 0.85
+  triage_mode: skip_flags
+  fields:
+    needs_followup:
+      type: noul
+      write_mode: fill_if_empty
+      instructions: "Does this note contain an open follow-up or next action?"
+\`\`\``,
+  },
+  {
+    id: "noul",
+    label: "Yes / No",
+    summary: "Boolean property (true or false) with optional descriptions for each outcome.",
+    pasteHint: "Paste indented under fields: inside a ruleset.",
+    kind: "field",
+    yaml: `has_action_item:
+  type: noul
+  write_mode: fill_if_empty
+  threshold: 0.85
+  instructions: "Does this note mention a concrete task I still need to do?"
+  criteria:
+    true_description: "Explicitly states an unfinished task, reminder, or follow-up"
+    false_description: "Pure reference, reflection, or only completed items"`,
+  },
+  {
+    id: "risk",
+    label: "Risk alert",
+    summary: "Asymmetric Yes / No check that flags a note whenever probability crosses flag_above.",
+    pasteHint: "Paste indented under fields: inside a ruleset.",
+    kind: "field",
+    yaml: `contains_pii:
+  type: noul
+  write_mode: update
+  flag_above: 0.15
+  instructions: "Does this note contain personal identifiers, passwords, or private account details?"`,
+  },
+  {
+    id: "choice",
+    label: "Choice",
+    summary: "Pick one label from a fixed list of named categories with rubric descriptions.",
+    pasteHint: "Paste indented under fields: inside a ruleset.",
+    kind: "field",
+    yaml: `primary_area:
+  type: choice
+  write_mode: fill_if_empty
+  instructions: "Which area does this note mainly belong to?"
+  criteria:
+    Work: "Job tasks, engineering, meetings, or projects"
+    Health: "Exercise, sleep, nutrition, or medical notes"
+    Personal: "Family, home, errands, or reflections"
+    Learning: "Reading notes, courses, or research"`,
+  },
+  {
+    id: "score",
+    label: "Score",
+    summary: "Assign a numeric score from an ordered rubric (0-based or 1-based).",
+    pasteHint: "Paste indented under fields: inside a ruleset.",
+    kind: "field",
+    yaml: `mood:
+  type: score
+  write_mode: fill_if_empty
+  instructions: "Rate overall mood based on the tone and events in this note."
+  criteria:
+    - "1 - Very low"
+    - "2 - Low"
+    - "3 - Neutral"
+    - "4 - Good"
+    - "5 - Great"`,
+  },
+  {
+    id: "tags",
+    label: "Auto-tags",
+    summary: "Append matching tags from a controlled list without removing existing tags.",
+    pasteHint: "Paste indented inside a ruleset alongside fields:.",
+    kind: "ruleset_section",
+    yaml: `tag_rules:
+  threshold: 0.80
+  write_mode: append_tags
+  candidates:
+    "#idea": "Proposes a new project, product, or experiment"
+    "#decision": "Records a choice made or options being weighed"
+    "#howto": "Step-by-step instructions or troubleshooting"`,
+  },
+  {
+    id: "filters",
+    label: "Filters",
+    summary: "Exclude paths or restrict which notes qualify using frontmatter conditions.",
+    pasteHint: "Paste indented inside a ruleset alongside glob:.",
+    kind: "ruleset_section",
+    yaml: `exclude:
+  - "Templates/**"
+  - "**/Archive/**"
+where:
+  status:
+    in: ["draft", "active"]
+  file-created:
+    on_or_after: "2026-01-01"
+  summary:
+    exists: false
+exclude_where:
+  tags:
+    contains: "private"`,
+  },
+];
