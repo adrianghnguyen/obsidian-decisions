@@ -51,11 +51,12 @@ function makeHarness(
     cooldownSeconds: 0,
     requireBulkApproval: true,
     defaultBulkBatchLimit: 50,
+    defaultTriageMode: "write_flags",
     debugMode: false,
   };
 
   const runner = new DecisionsRunner(app, () => settings);
-  return { runner, app, cachedRead };
+  return { runner, app, cachedRead, settings };
 }
 
 describe("DecisionsRunner filters", () => {
@@ -428,5 +429,60 @@ describe("DecisionsRunner filters", () => {
     expect(res.plans).toHaveLength(1);
     expect(res.plans[0].nextDecisionsState).toBeUndefined();
     expect(res.fieldsFilter).toEqual(["flag"]);
+  });
+
+  it("resolves triage_mode precedence: ruleset -> root config -> plugin setting -> write_flags", async () => {
+    const note = makeFile("Notes/triage-mode.md");
+    const { runner, settings } = makeHarness([
+      { file: note, content: "Body", frontmatter: {} },
+    ]);
+    settings.defaultTriageMode = "apply_best_guess";
+
+    const config: DecisionsConfig = {
+      triage_mode: "skip_flags",
+      rulesets: {
+        inherited: {
+          glob: "Notes/**/*.md",
+          version: 1,
+          fields: { flag: { type: "noul", instructions: "Check?" } },
+        },
+        overridden: {
+          glob: "Notes/**/*.md",
+          version: 1,
+          triage_mode: "write_flags",
+          fields: { flag: { type: "noul", instructions: "Check?" } },
+        },
+      },
+    };
+
+    const resInherited = await runner.evaluateFile(note, {
+      config,
+      rulesetId: "inherited",
+    });
+    expect(resInherited.defaultTriageMode).toBe("skip_flags");
+    expect(resInherited.plans[0].defaultTriageMode).toBe("skip_flags");
+
+    const resOverridden = await runner.evaluateFile(note, {
+      config,
+      rulesetId: "overridden",
+    });
+    expect(resOverridden.defaultTriageMode).toBe("write_flags");
+    expect(resOverridden.plans[0].defaultTriageMode).toBe("write_flags");
+
+    // Without root/ruleset override, falls back to plugin setting
+    const settingsOnlyConfig: DecisionsConfig = {
+      rulesets: {
+        fallback: {
+          glob: "Notes/**/*.md",
+          version: 1,
+          fields: { flag: { type: "noul", instructions: "Check?" } },
+        },
+      },
+    };
+    const resSetting = await runner.evaluateFile(note, {
+      config: settingsOnlyConfig,
+      rulesetId: "fallback",
+    });
+    expect(resSetting.defaultTriageMode).toBe("apply_best_guess");
   });
 });

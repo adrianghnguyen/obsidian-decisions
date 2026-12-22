@@ -1,18 +1,30 @@
-import { Modal, Notice, Setting, type App } from "obsidian";
+import { Modal, Notice, Setting, setIcon, type App } from "obsidian";
 import {
   applyOverwriteSelections,
+  applyThresholdOverride,
+  applyTriageMode,
   buildFrontmatterDiff,
   formatFieldChangeLabel,
+  isGuessSelectableEvaluation,
   makeOverwriteKey,
   renderBulkDryRunMarkdownReport,
+  sortFieldValueLabels,
   summarizeBulkDryRun,
+  summarizeBulkFieldOverviews,
+  type BulkFieldOverview,
 } from "../core/diff";
 import {
   isAsymmetricFlagClear,
   isOverwriteEligibleEvaluation,
   shouldPrecheckOverwrite,
 } from "../core/evaluator";
-import type { DecisionsConfig, ExistingValueMode } from "../core/types";
+import { stripFrontmatter } from "../core/state";
+import type {
+  DecisionsConfig,
+  ExistingValueMode,
+  FieldEvaluation,
+  TriageMode,
+} from "../core/types";
 import type {
   BulkDryRunResult,
   DecisionsRunner,
@@ -21,6 +33,34 @@ import type {
 
 const PAGE_SIZE = 50;
 const UNCAPPED_WARNING_THRESHOLD = 200;
+const DOT_VIEW_MAX_NOTES = 40;
+const DOT_VIEW_MAX_LANES = 6;
+const VALUE_COLOR_PALETTE = [
+  "var(--color-blue)",
+  "var(--color-green)",
+  "var(--color-purple)",
+  "var(--color-orange)",
+  "var(--color-cyan)",
+  "var(--color-pink)",
+] as const;
+
+function getValueColorVar(
+  value: string,
+  allValues: ReadonlyArray<string>,
+  isRisk: boolean
+): string {
+  if (isRisk) {
+    return value === "true" ? "var(--color-red)" : "var(--color-blue)";
+  }
+  if (
+    allValues.length > 0 &&
+    allValues.every((v) => v === "true" || v === "false")
+  ) {
+    return value === "true" ? "var(--color-green)" : "var(--color-blue)";
+  }
+  const idx = allValues.indexOf(value);
+  return VALUE_COLOR_PALETTE[(idx >= 0 ? idx : 0) % VALUE_COLOR_PALETTE.length];
+}
 
 export interface BulkRunOptions {
   rulesetId?: string;
@@ -28,6 +68,36 @@ export interface BulkRunOptions {
   limit: number; // 0 = uncapped
   force: boolean;
   existingMode: ExistingValueMode;
+  triageMode: TriageMode;
+}
+
+const TRIAGE_MODE_OPTIONS: ReadonlyArray<{
+  value: TriageMode;
+  label: string;
+  desc: string;
+}> = [
+  {
+    value: "skip_flags",
+    label: "Skip review flags (leave blank)",
+    desc: "Leaves properties blank when confidence is below your threshold — no review flags or suggestions added.",
+  },
+  {
+    value: "write_flags",
+    label: "Flag for review (below threshold)",
+    desc: "Flags notes for review (needs_triage + suggestions) because confidence fell below your threshold.",
+  },
+  {
+    value: "apply_best_guess",
+    label: "Apply best guesses (below threshold)",
+    desc: "Applies the AI's top guess even though confidence is below your threshold (without adding review flags).",
+  },
+];
+
+function getTriageModeDesc(mode: TriageMode): string {
+  return (
+    TRIAGE_MODE_OPTIONS.find((opt) => opt.value === mode)?.desc ??
+    TRIAGE_MODE_OPTIONS[0].desc
+  );
 }
 
 function formatTimestampForFilename(date: Date): string {
@@ -38,10 +108,64 @@ function formatTimestampForFilename(date: Date): string {
   );
 }
 
+function getPaneBadgeInfo(ev: FieldEvaluation): {
+  label: string;
+  cls: string;
+  tooltip: string;
+} {
+  if (ev.appliedBestGuess) {
+    return {
+      label: "Best guess",
+      cls: "decisions-badge decisions-badge-guess",
+      tooltip: ev.detail ?? "Below confidence threshold — applying AI top guess",
+    };
+  }
+  if (ev.triageSkipped) {
+    return {
+      label: "Skipped",
+      cls: "decisions-badge decisions-badge-skip",
+      tooltip: ev.detail ?? "Below confidence threshold — left blank without review flags",
+    };
+  }
+  switch (ev.status) {
+    case "apply":
+      return {
+        label: "Apply",
+        cls: "decisions-badge decisions-badge-apply",
+        tooltip: ev.detail ?? "Met confidence threshold and will be written",
+      };
+    case "risk_flagged":
+      return {
+        label: "Risk alert",
+        cls: "decisions-badge decisions-badge-risk",
+        tooltip: ev.detail ?? "Sensitive-content check crossed its alert threshold",
+      };
+    case "triage":
+      return {
+        label: "Needs review",
+        cls: "decisions-badge decisions-badge-triage",
+        tooltip: ev.detail ?? "Below confidence threshold — logged for review",
+      };
+    case "skip_existing":
+      return {
+        label: "Keep existing",
+        cls: "decisions-badge decisions-badge-skip",
+        tooltip: ev.detail ?? "Existing property value preserved",
+      };
+    case "missing_answer":
+      return {
+        label: "No answer",
+        cls: "decisions-badge decisions-badge-skip",
+        tooltip: ev.detail ?? "No answer returned by the API",
+      };
+  }
+}
+
 export class BulkRunConfigModal extends Modal {
   private readonly runner: DecisionsRunner;
   private readonly config: DecisionsConfig;
   private readonly defaultLimit: number;
+  private readonly defaultTriageMode: TriageMode;
   private readonly onStart: (options: BulkRunOptions) => void;
 
   private selectedRulesetId = "";
@@ -49,12 +173,15 @@ export class BulkRunConfigModal extends Modal {
   private selectedLimit: number;
   private force = false;
   private existingMode: ExistingValueMode = "respect_rules";
+  private triageMode: TriageMode;
+  private triageModeTouched = false;
 
   constructor(
     app: App,
     runner: DecisionsRunner,
     config: DecisionsConfig,
     defaultLimit: number,
+    defaultTriageMode: TriageMode,
     onStart: (options: BulkRunOptions) => void,
     initialRulesetId?: string
   ) {
@@ -62,11 +189,27 @@ export class BulkRunConfigModal extends Modal {
     this.runner = runner;
     this.config = config;
     this.defaultLimit = defaultLimit;
-    this.selectedLimit = defaultLimit;
+    const allowedLimits = [0, 5, 10, 20, 50, 100];
+    this.selectedLimit = allowedLimits.includes(defaultLimit)
+      ? defaultLimit
+      : defaultLimit > 100
+        ? 100
+        : 10;
+    this.defaultTriageMode = defaultTriageMode;
     this.onStart = onStart;
     if (initialRulesetId && initialRulesetId in config.rulesets) {
       this.selectedRulesetId = initialRulesetId;
     }
+    this.triageMode = this.resolveInitialTriageMode(this.selectedRulesetId);
+  }
+
+  private resolveInitialTriageMode(rulesetId: string): TriageMode {
+    return (
+      (rulesetId ? this.config.rulesets[rulesetId]?.triage_mode : undefined) ??
+      this.config.triage_mode ??
+      this.defaultTriageMode ??
+      "skip_flags"
+    );
   }
 
   onOpen(): void {
@@ -79,8 +222,8 @@ export class BulkRunConfigModal extends Modal {
     contentEl.empty();
 
     const title = this.selectedRulesetId
-      ? `Bulk classify — ${this.selectedRulesetId}`
-      : "Bulk classify / backfill (dry run)";
+      ? `Run dry run — ${this.selectedRulesetId}`
+      : "Run dry run across notes";
     contentEl.createEl("h2", { text: title });
 
     const preflight = this.runner.getRulesetPreflight(
@@ -90,27 +233,27 @@ export class BulkRunConfigModal extends Modal {
     const funnel = contentEl.createDiv({ cls: "decisions-preflight-funnel" });
     funnel.createDiv({
       cls: "decisions-preflight-label",
-      text: "Pre-flight (local, 0 API tokens)",
+      text: "Matching notes (local check, no API calls yet)",
     });
     const skippedParts: string[] = [];
     if (preflight.filteredOut > 0) {
-      skippedParts.push(`${preflight.filteredOut} excluded/filtered`);
+      skippedParts.push(`${preflight.filteredOut} excluded by filters`);
     }
     if (preflight.optOut > 0) {
       skippedParts.push(`${preflight.optOut} opted out`);
     }
     const skippedText =
-      skippedParts.length > 0 ? skippedParts.join(", ") : "0 excluded/filtered";
+      skippedParts.length > 0 ? skippedParts.join(", ") : "0 excluded by filters";
     funnel.createDiv({
       cls: "decisions-preflight-numbers",
-      text: `${preflight.totalGlobMatched} glob matched  →  ${skippedText}  →  ${preflight.eligible} eligible`,
+      text: `${preflight.totalGlobMatched} notes in folder · ${skippedText} · ${preflight.eligible} ready to check`,
     });
     if (preflight.samplePaths.length > 0) {
       const details = funnel.createEl("details", { cls: "decisions-preflight-sample" });
       const shownLabel =
         preflight.eligible > preflight.samplePaths.length
-          ? `Show first ${preflight.samplePaths.length} of ${preflight.eligible} eligible notes`
-          : `Show ${preflight.samplePaths.length} eligible ${preflight.samplePaths.length === 1 ? "note" : "notes"}`;
+          ? `Show first ${preflight.samplePaths.length} of ${preflight.eligible} matching notes`
+          : `Show ${preflight.samplePaths.length} matching ${preflight.samplePaths.length === 1 ? "note" : "notes"}`;
       details.createEl("summary", { text: shownLabel });
       const list = details.createEl("ul");
       for (const path of preflight.samplePaths) {
@@ -120,7 +263,7 @@ export class BulkRunConfigModal extends Modal {
 
     new Setting(contentEl)
       .setName("Ruleset")
-      .setDesc("Limit the dry run to one ruleset or scan all matching rulesets.")
+      .setDesc("Check notes using one ruleset or all rulesets.")
       .addDropdown((dropdown) => {
         dropdown.addOption("", "All rulesets");
         for (const id of Object.keys(this.config.rulesets)) {
@@ -129,6 +272,9 @@ export class BulkRunConfigModal extends Modal {
         dropdown.setValue(this.selectedRulesetId).onChange((value) => {
           this.selectedRulesetId = value;
           this.selectedField = "";
+          if (!this.triageModeTouched) {
+            this.triageMode = this.resolveInitialTriageMode(value);
+          }
           this.render();
         });
       });
@@ -138,12 +284,12 @@ export class BulkRunConfigModal extends Modal {
       const fieldNames = Object.keys(ruleset?.fields ?? {});
       if (fieldNames.length > 0) {
         new Setting(contentEl)
-          .setName("Field backfill (optional)")
+          .setName("Single property (optional)")
           .setDesc(
-            "Backfill a single field across matching notes without advancing the full ruleset stamp."
+            "Only check one property instead of every property in the ruleset."
           )
           .addDropdown((dropdown) => {
-            dropdown.addOption("", "All fields + tags");
+            dropdown.addOption("", "All properties & tags");
             for (const name of fieldNames) {
               dropdown.addOption(name, name);
             }
@@ -155,16 +301,17 @@ export class BulkRunConfigModal extends Modal {
     }
 
     new Setting(contentEl)
-      .setName("Batch cap")
+      .setName("Sample size")
       .setDesc(
-        "Maximum pending notes to evaluate in this batch. Capped batches resume cleanly via decisions_state stamps."
+        "Maximum notes to check in this run. You can run again later to continue with the remaining notes."
       )
       .addDropdown((dropdown) => {
         dropdown
+          .addOption("5", "5 notes")
+          .addOption("10", "10 notes")
           .addOption("20", "20 notes")
           .addOption("50", "50 notes")
           .addOption("100", "100 notes")
-          .addOption("250", "250 notes")
           .addOption("0", "All (uncapped)")
           .setValue(String(this.selectedLimit))
           .onChange((value) => {
@@ -174,34 +321,56 @@ export class BulkRunConfigModal extends Modal {
       });
 
     new Setting(contentEl)
-      .setName("Force re-run")
-      .setDesc("Ignore stamps and cooldown only (does not overwrite existing YAML values).")
+      .setName("Re-check already processed notes")
+      .setDesc(
+        "Include notes that were already checked before or edited recently. Does not overwrite existing property values on its own."
+      )
       .addToggle((toggle) =>
         toggle.setValue(this.force).onChange((value) => {
           this.force = value;
         })
       );
 
+    const existingDesc =
+      this.existingMode === "respect_rules"
+        ? "Keeps your existing values untouched and only fills empty properties (always resets here next time)."
+        : this.existingMode === "review_overwrites"
+          ? "Shows AI suggestions next to your existing values, unchecked by default so you choose which ones to replace."
+          : "Pre-selects confident AI changes over your existing values — you can still uncheck any before applying.";
+
     new Setting(contentEl)
-      .setName("Existing values")
-      .setDesc(
-        "Per-run handling for fill_if_empty fields that already have a value. Resets to Respect YAML rules on every open."
-      )
+      .setName("If a property already has a value")
+      .setDesc(existingDesc)
       .addDropdown((dropdown) => {
         dropdown
-          .addOption("respect_rules", "Respect YAML rules")
-          .addOption("review_overwrites", "Review overwrites (unchecked)")
-          .addOption("overwrite_changed", "Overwrite changed (pre-checked)")
+          .addOption("respect_rules", "Preserve existing values")
+          .addOption("review_overwrites", "Let me pick")
+          .addOption("overwrite_changed", "Replace existing values")
           .setValue(this.existingMode)
           .onChange((value) => {
             this.existingMode = value as ExistingValueMode;
+            this.render();
           });
+      });
+
+    new Setting(contentEl)
+      .setName("Uncertain fields")
+      .setDesc(getTriageModeDesc(this.triageMode))
+      .addDropdown((dropdown) => {
+        for (const opt of TRIAGE_MODE_OPTIONS) {
+          dropdown.addOption(opt.value, opt.label);
+        }
+        dropdown.setValue(this.triageMode).onChange((value) => {
+          this.triageMode = value as TriageMode;
+          this.triageModeTouched = true;
+          this.render();
+        });
       });
 
     if (this.selectedLimit === 0 && preflight.eligible > UNCAPPED_WARNING_THRESHOLD) {
       contentEl.createDiv({
         cls: "decisions-warning-box",
-        text: `Uncapped run selected across ${preflight.eligible} eligible files. Consider starting with a batch of 50 to sanity-check your rubric before evaluating everything.`,
+        text: `All matching notes selected (${preflight.eligible} notes). Consider starting with 10 notes to test your rules before running on everything.`,
       });
     }
 
@@ -210,7 +379,7 @@ export class BulkRunConfigModal extends Modal {
     cancelBtn.addEventListener("click", () => this.close());
 
     const startBtn = footer.createEl("button", {
-      text: "Run dry run",
+      text: "Run dry run sample",
       cls: "mod-cta",
     });
     startBtn.disabled = preflight.eligible === 0;
@@ -221,6 +390,7 @@ export class BulkRunConfigModal extends Modal {
         limit: this.selectedLimit,
         force: this.force,
         existingMode: this.existingMode,
+        triageMode: this.triageMode,
       };
       this.close();
       this.onStart(opts);
@@ -259,7 +429,7 @@ export class BulkDryRunProgressModal extends Modal {
     modalEl.addClass("decisions-bulk-modal");
     contentEl.empty();
 
-    contentEl.createEl("h2", { text: "Running Decisions dry run…" });
+    contentEl.createEl("h2", { text: "Checking notes (preview)…" });
     const statusEl = contentEl.createDiv({
       cls: "decisions-preview-meta",
       text: "Scanning vault…",
@@ -274,7 +444,7 @@ export class BulkDryRunProgressModal extends Modal {
     });
 
     const footer = contentEl.createDiv({ cls: "decisions-preview-footer" });
-    const cancelBtn = footer.createEl("button", { text: "Cancel & review partial" });
+    const cancelBtn = footer.createEl("button", { text: "Stop & preview so far" });
     cancelBtn.addEventListener("click", () => {
       cancelBtn.disabled = true;
       cancelBtn.setText("Stopping…");
@@ -288,12 +458,13 @@ export class BulkDryRunProgressModal extends Modal {
         limit: this.options.limit,
         force: this.options.force,
         existingMode: this.options.existingMode,
+        triageMode: this.options.triageMode,
         config: this.config,
         signal: this.abortController.signal,
         onProgress: (p) => {
           const capLabel = p.cap !== null ? ` / ${p.cap}` : "";
           statusEl.setText(
-            `Evaluated ${p.evaluated}${capLabel} pending notes · Scanned ${p.scanned} / ${p.totalCandidates}`
+            `Checked ${p.evaluated}${capLabel} notes · Scanned ${p.scanned} of ${p.totalCandidates}`
           );
           currentEl.setText(p.currentPath);
           const ratio =
@@ -329,25 +500,74 @@ export class BulkDryRunProgressModal extends Modal {
 export class BulkReviewModal extends Modal {
   private readonly runner: DecisionsRunner;
   private readonly result: BulkDryRunResult;
+  private readonly onRulesetUpdated?: () => void;
   private readonly selectedPaths = new Set<string>();
   private readonly checkedOverwrites = new Map<string, Set<string>>();
-  private readonly expandedPaths = new Set<string>();
+  private readonly checkedGuesses = new Map<string, Set<string>>();
+  private readonly savedThresholds = new Map<string, number>();
+  private readonly thresholdOverrides = new Map<string, number>();
+  private readonly savedFieldThresholds = new Map<
+    string,
+    {
+      rulesetId: string;
+      field: string;
+      value: number;
+      isFlagAbove: boolean;
+      hasCustomThreshold: boolean;
+    }
+  >();
+  private readonly fieldThresholdOverrides = new Map<string, number>();
+  private selectedThresholdTarget = ""; // "field::<rulesetId>::<field>" | "ruleset::<rulesetId>"
+  private editingInlineFieldKey: string | null = null;
+  private saveThresholdsOnApprove = false;
+  private activePath: string | null = null;
+  private readonly contentCache = new Map<string, string>();
+  private readonly rowEls = new Map<string, HTMLElement>();
+  private listEl: HTMLElement | null = null;
+  private previewPaneEl: HTMLElement | null = null;
+  private triageMode: TriageMode;
+  private showHelp = false;
   private changedOnly = false;
   private aboveThresholdOnly = false;
   private flaggedOnly = false;
   private page = 0;
 
-  constructor(app: App, runner: DecisionsRunner, result: BulkDryRunResult) {
+  constructor(
+    app: App,
+    runner: DecisionsRunner,
+    result: BulkDryRunResult,
+    onRulesetUpdated?: () => void
+  ) {
     super(app);
     this.runner = runner;
     this.result = result;
+    this.onRulesetUpdated = onRulesetUpdated;
+    this.triageMode = result.defaultTriageMode ?? "skip_flags";
     for (const item of result.items) {
       if (item.hasChanges) {
         this.selectedPaths.add(item.path);
       }
       const overwriteSet = new Set<string>();
       for (const plan of item.plans) {
+        if (
+          typeof plan.rulesetThreshold === "number" &&
+          !this.savedThresholds.has(plan.rulesetId)
+        ) {
+          this.savedThresholds.set(plan.rulesetId, plan.rulesetThreshold);
+        }
         for (const ev of plan.fieldEvaluations) {
+          if (ev.status !== "missing_answer") {
+            const key = makeOverwriteKey(plan.rulesetId, ev.field);
+            if (!this.savedFieldThresholds.has(key)) {
+              this.savedFieldThresholds.set(key, {
+                rulesetId: plan.rulesetId,
+                field: ev.field,
+                value: ev.thresholdUsed,
+                isFlagAbove: ev.isFlagAbove === true,
+                hasCustomThreshold: ev.hasCustomThreshold === true,
+              });
+            }
+          }
           if (shouldPrecheckOverwrite(ev, result.existingMode)) {
             overwriteSet.add(makeOverwriteKey(plan.rulesetId, ev.field));
           }
@@ -355,6 +575,160 @@ export class BulkReviewModal extends Modal {
       }
       this.checkedOverwrites.set(item.path, overwriteSet);
     }
+
+    // Default focus to the first individual property (fallback to first ruleset default)
+    const firstField = this.savedFieldThresholds.keys().next();
+    if (!firstField.done) {
+      this.selectedThresholdTarget = `field::${firstField.value}`;
+    } else {
+      const firstRuleset = this.savedThresholds.keys().next();
+      if (!firstRuleset.done) {
+        this.selectedThresholdTarget = `ruleset::${firstRuleset.value}`;
+      }
+    }
+  }
+
+  private getGuessSet(path: string): Set<string> {
+    let set = this.checkedGuesses.get(path);
+    if (!set) {
+      set = new Set<string>();
+      this.checkedGuesses.set(path, set);
+    }
+    return set;
+  }
+
+  private getReGatedPlans(item: DryRunFileItem) {
+    return applyThresholdOverride(
+      item.plans,
+      this.thresholdOverrides,
+      this.result.existingMode,
+      this.fieldThresholdOverrides
+    );
+  }
+
+  private getEffectiveFieldThreshold(fieldKey: string): number {
+    const info = this.savedFieldThresholds.get(fieldKey);
+    if (!info) return 0.85;
+    const fieldOverride = this.fieldThresholdOverrides.get(fieldKey);
+    if (fieldOverride !== undefined) return fieldOverride;
+    if (!info.isFlagAbove && !info.hasCustomThreshold) {
+      const rulesetOverride = this.thresholdOverrides.get(info.rulesetId);
+      if (rulesetOverride !== undefined) return rulesetOverride;
+    }
+    return info.value;
+  }
+
+  private isFieldThresholdModified(fieldKey: string): boolean {
+    const info = this.savedFieldThresholds.get(fieldKey);
+    if (!info) return false;
+    return Math.round(this.getEffectiveFieldThreshold(fieldKey) * 100) !== Math.round(info.value * 100);
+  }
+
+  private getAllModifiedThresholdChanges(): Array<{
+    label: string;
+    rulesetId: string;
+    nextValue: number;
+    field?: { name: string; key: "threshold" | "flag_above" };
+    overrideKind: "ruleset" | "field";
+    overrideKey: string;
+  }> {
+    const changes: Array<{
+      label: string;
+      rulesetId: string;
+      nextValue: number;
+      field?: { name: string; key: "threshold" | "flag_above" };
+      overrideKind: "ruleset" | "field";
+      overrideKey: string;
+    }> = [];
+
+    for (const [rulesetId, override] of this.thresholdOverrides.entries()) {
+      const saved = this.savedThresholds.get(rulesetId);
+      if (saved === undefined || Math.round(override * 100) !== Math.round(saved * 100)) {
+        changes.push({
+          label: `${rulesetId} default → ${Math.round(override * 100)}%`,
+          rulesetId,
+          nextValue: override,
+          overrideKind: "ruleset",
+          overrideKey: rulesetId,
+        });
+      }
+    }
+
+    for (const [fieldKey, override] of this.fieldThresholdOverrides.entries()) {
+      const info = this.savedFieldThresholds.get(fieldKey);
+      if (!info) continue;
+      if (Math.round(override * 100) !== Math.round(info.value * 100)) {
+        changes.push({
+          label: `${info.field} → ${Math.round(override * 100)}%`,
+          rulesetId: info.rulesetId,
+          nextValue: override,
+          field: {
+            name: info.field,
+            key: info.isFlagAbove ? "flag_above" : "threshold",
+          },
+          overrideKind: "field",
+          overrideKey: fieldKey,
+        });
+      }
+    }
+
+    return changes;
+  }
+
+  private findFieldThresholdEntryByName(fieldName: string): {
+    key: string;
+    info: {
+      rulesetId: string;
+      field: string;
+      value: number;
+      isFlagAbove: boolean;
+      hasCustomThreshold: boolean;
+    };
+  } | null {
+    for (const [key, info] of this.savedFieldThresholds.entries()) {
+      if (info.field === fieldName) {
+        return { key, info };
+      }
+    }
+    return null;
+  }
+
+  private async saveThresholdChange(
+    rulesetId: string,
+    nextVal: number,
+    overrideKind: "ruleset" | "field",
+    overrideKey: string,
+    field?: { name: string; key: "threshold" | "flag_above" }
+  ): Promise<boolean> {
+    const res = await this.runner.updateRulesetThreshold(rulesetId, nextVal, field);
+    if (!res.saved) {
+      new Notice(`Failed to save threshold: ${res.error ?? "Unknown error"}`);
+      return false;
+    }
+    const pct = Math.round(nextVal * 100);
+    if (overrideKind === "ruleset") {
+      this.savedThresholds.set(rulesetId, nextVal);
+      this.thresholdOverrides.delete(rulesetId);
+      // Sync inherited fields whose saved value tracked the old default
+      for (const info of this.savedFieldThresholds.values()) {
+        if (info.rulesetId === rulesetId && !info.hasCustomThreshold && !info.isFlagAbove) {
+          info.value = nextVal;
+        }
+      }
+      new Notice(`Updated ${rulesetId} default threshold to ${pct}%.`);
+    } else {
+      const info = this.savedFieldThresholds.get(overrideKey);
+      if (info) {
+        info.value = nextVal;
+        if (!info.isFlagAbove) {
+          info.hasCustomThreshold = true;
+        }
+      }
+      this.fieldThresholdOverrides.delete(overrideKey);
+      new Notice(`Updated ${field?.name ?? overrideKey} threshold to ${pct}%.`);
+    }
+    this.onRulesetUpdated?.();
+    return true;
   }
 
   private getOverwriteSet(path: string): Set<string> {
@@ -366,22 +740,57 @@ export class BulkReviewModal extends Modal {
     return set;
   }
 
-  private getFilteredItems(): DryRunFileItem[] {
+  private hasActiveTriage(item: DryRunFileItem): boolean {
+    return item.plans.some((plan) =>
+      plan.fieldEvaluations.some(
+        (ev) => ev.status === "triage" && !ev.triageSkipped
+      )
+    );
+  }
+
+  private hasActiveRisk(item: DryRunFileItem): boolean {
+    return item.plans.some((plan) =>
+      plan.fieldEvaluations.some(
+        (ev) => ev.status === "risk_flagged" && ev.field in plan.fieldPatches
+      )
+    );
+  }
+
+  private getFilteredItems(adjustedMap: Map<string, DryRunFileItem>): DryRunFileItem[] {
     return this.result.items.filter((item) => {
       if (this.changedOnly && !item.hasWouldChange) return false;
-      if (this.aboveThresholdOnly && !item.hasAboveThreshold) return false;
-      if (this.flaggedOnly && !item.hasTriageOrRisk) return false;
+      if (this.aboveThresholdOnly) {
+        const regatedPlans = this.getReGatedPlans(item);
+        const hasConfident = regatedPlans.some((plan) =>
+          plan.fieldEvaluations.some(
+            (ev) =>
+              ev.meetsThreshold &&
+              ev.status !== "triage" &&
+              ev.status !== "missing_answer"
+          )
+        );
+        if (!hasConfident) return false;
+      }
+      if (this.flaggedOnly) {
+        const adjusted = adjustedMap.get(item.path) ?? this.getAdjustedItem(item);
+        if (!this.hasActiveTriage(adjusted) && !this.hasActiveRisk(adjusted)) {
+          return false;
+        }
+      }
       return true;
     });
   }
 
   private getAdjustedItem(item: DryRunFileItem): DryRunFileItem {
     const overwriteSet = this.getOverwriteSet(item.path);
-    const adjustedPlans = applyOverwriteSelections(
-      item.plans,
+    const guessSet = this.getGuessSet(item.path);
+    const regated = this.getReGatedPlans(item);
+    const withOverwrites = applyOverwriteSelections(
+      regated,
       this.result.existingMode,
       overwriteSet
     );
+    const adjustedPlans = applyTriageMode(withOverwrites, this.triageMode, guessSet);
     return { ...item, plans: adjustedPlans };
   }
 
@@ -410,45 +819,133 @@ export class BulkReviewModal extends Modal {
 
   private render(): void {
     const { contentEl, modalEl } = this;
-    modalEl.addClass("decisions-bulk-modal");
+    modalEl.addClass("decisions-bulk-modal", "is-split");
     contentEl.empty();
+    this.rowEls.clear();
 
-    const stats = summarizeBulkDryRun(this.result.items);
+    const adjustedItems = this.result.items.map((item) => this.getAdjustedItem(item));
+    const adjustedMap = new Map(adjustedItems.map((item) => [item.path, item]));
+    const stats = summarizeBulkDryRun(adjustedItems);
     const evaluatedCount = this.result.items.length;
     const wouldChangeCount = this.result.items.filter((i) => i.hasWouldChange).length;
-    const unchangedCount = evaluatedCount - wouldChangeCount;
-    const flaggedCount = this.result.items.filter((i) => i.hasTriageOrRisk).length;
+    const adjustedFlaggedCount = adjustedItems.filter(
+      (item) => this.hasActiveTriage(item) || this.hasActiveRisk(item)
+    ).length;
 
-    contentEl.createEl("h2", {
+    // Header + layperson help toggle
+    const titleRow = contentEl.createDiv({ cls: "decisions-modal-title-row" });
+    titleRow.createEl("h2", {
       text: this.result.cancelled
-        ? "Decisions dry-run review (cancelled partial)"
-        : "Decisions dry-run review",
+        ? "Dry-run preview (cancelled partial)"
+        : "Dry-run preview",
     });
+    const infoBtn = titleRow.createEl("button", {
+      cls: "decisions-info-btn",
+      attr: {
+        type: "button",
+        "aria-label": "Plain-English guide to what this preview and its labels mean",
+        "aria-expanded": String(this.showHelp),
+      },
+    });
+    const infoIcon = infoBtn.createSpan({ cls: "decisions-info-icon" });
+    setIcon(infoIcon, "info");
+    infoBtn.createSpan({ text: "How this works" });
+    infoBtn.addEventListener("click", () => {
+      this.showHelp = !this.showHelp;
+      this.render();
+    });
+
+    contentEl.createDiv({
+      cls: "decisions-preview-meta",
+      text: "Preview only — nothing has been written to your notes yet.",
+    });
+
+    if (this.showHelp) {
+      const helpCard = contentEl.createDiv({ cls: "decisions-help-card" });
+      const helpHeader = helpCard.createDiv({ cls: "decisions-help-header" });
+      helpHeader.createEl("strong", { text: "What these labels mean" });
+      const closeHelp = helpHeader.createEl("button", {
+        text: "Close",
+        cls: "decisions-btn-ghost",
+        attr: { type: "button" },
+      });
+      closeHelp.addEventListener("click", () => {
+        this.showHelp = false;
+        this.render();
+      });
+
+      const helpGrid = helpCard.createDiv({ cls: "decisions-help-grid" });
+
+      const readyCol = helpGrid.createDiv({ cls: "decisions-help-item" });
+      readyCol.createSpan({
+        cls: "decisions-help-label is-apply",
+        text: "1. Slide the line",
+      });
+      readyCol.createDiv({
+        cls: "decisions-help-desc",
+        text: "Each dot is one note. Anything to the right of the blue line will be written; anything to the left follows your Uncertain fields rule.",
+      });
+
+      const triageCol = helpGrid.createDiv({ cls: "decisions-help-item" });
+      triageCol.createSpan({
+        cls: "decisions-help-label is-triage",
+        text: "2. Check the balance",
+      });
+      triageCol.createDiv({
+        cls: "decisions-help-desc",
+        text: "The overview table shows how many notes get filled and the mix of values chosen across every property at once.",
+      });
+
+      const riskCol = helpGrid.createDiv({ cls: "decisions-help-item" });
+      riskCol.createSpan({
+        cls: "decisions-help-label is-risk",
+        text: "3. Verify real notes",
+      });
+      riskCol.createDiv({
+        cls: "decisions-help-desc",
+        text: "Click any dot in Step 1 (or any row in Step 3) to read the note and inspect exact frontmatter changes. Sensitive-content risk alerts are highlighted in red.",
+      });
+    }
 
     // Summary strip
     const summaryBar = contentEl.createDiv({ cls: "decisions-summary-bar" });
-    summaryBar.createDiv({
-      text:
-        `${evaluatedCount} evaluated · ` +
-        `${wouldChangeCount} would change · ` +
-        `${unchangedCount} unchanged · ` +
-        `${stats.filesWithTriage} triage · ` +
-        `${this.result.errors.length} errors`,
-    });
+    const summaryTop = summaryBar.createDiv({ cls: "decisions-summary-top" });
+    const topParts = [
+      `${stats.filesToModify} modified`,
+      `${stats.totalFieldUpdates} field writes`,
+      `${stats.filesWithTriage} review flags`,
+    ];
+    if (stats.filesWithRiskFlags > 0) {
+      topParts.push(`${stats.filesWithRiskFlags} risk alerts`);
+    }
+    topParts.push(`${this.result.errors.length} errors`);
+    summaryTop.createSpan({ text: topParts.join(" · ") });
+
+    if (this.triageMode === "skip_flags") {
+      summaryTop.createSpan({
+        cls: "decisions-badge decisions-badge-skip",
+        text: "Clean frontmatter (flags skipped)",
+      });
+    } else if (this.triageMode === "apply_best_guess") {
+      summaryTop.createSpan({
+        cls: "decisions-badge decisions-badge-guess",
+        text: "Applying best guesses (no flags)",
+      });
+    }
+
     summaryBar.createDiv({
       cls: "decisions-preview-meta",
       text:
-        `${stats.filesToModify} to update · ` +
-        `${stats.totalFieldUpdates} field writes · ` +
+        `${evaluatedCount} notes checked · ` +
+        `${wouldChangeCount} with new values · ` +
         `${stats.totalTagsToAdd} tags · ` +
-        `${stats.filesWithRiskFlags} risk flags · ` +
-        `${stats.totalInputTokens} input tokens`,
+        `${stats.totalInputTokens} tokens`,
     });
 
     if (this.result.remainingAfterCap > 0) {
       contentEl.createDiv({
         cls: "decisions-preview-meta",
-        text: `${this.result.remainingAfterCap} more pending notes remain beyond this batch cap — run again after approving to continue.`,
+        text: `${this.result.remainingAfterCap} more matching notes weren't included in this sample — run again after approving to continue.`,
       });
     }
 
@@ -459,64 +956,39 @@ export class BulkReviewModal extends Modal {
       });
     }
 
-    // Value distributions
-    if (stats.distributions.length > 0) {
-      const distBox = contentEl.createDiv({ cls: "decisions-preview-section" });
-      distBox.createEl("strong", { text: "Value distributions" });
-      const distList = distBox.createDiv({ cls: "decisions-dist-list" });
-      for (const dist of stats.distributions.slice(0, 12)) {
-        const line = distList.createDiv({ cls: "decisions-dist-row" });
-        line.createEl("code", { text: dist.field });
-        const summary = dist.counts
-          .slice(0, 6)
-          .map((c) => `${c.label} ${c.count}`)
-          .join(" · ");
-        line.createSpan({ text: ` ${summary}` });
-      }
-      if (stats.distributions.length > 12) {
-        distList.createDiv({
-          cls: "decisions-preview-meta",
-          text: `+ ${stats.distributions.length - 12} more fields (export report for full list).`,
-        });
-      }
+    // Compute exact per-field overviews (excludes skip_existing, unrounded threshold comparison)
+    const overviews = summarizeBulkFieldOverviews(adjustedItems);
+    const overviewByKey = new Map(overviews.map((o) => [o.key, o]));
+
+    // Step 1 · AI confidence (Value Swimlanes / auto stacked-bar fallback) + Uncertain fields
+    const hasTuningControls =
+      this.savedFieldThresholds.size > 0 || this.savedThresholds.size > 0;
+    if (hasTuningControls) {
+      this.renderStep1ConfidenceSection(contentEl, adjustedItems, overviewByKey);
     }
 
-    // Toolbar: quick filter toggles + select all/clear visible
-    const toolbar = contentEl.createDiv({ cls: "decisions-toolbar" });
-    const filterGroup = toolbar.createDiv({ cls: "decisions-filter-group" });
+    // Step 2 · Proposed values (aligned overview table across all properties)
+    if (overviews.length > 0) {
+      this.renderStep2OverviewSection(contentEl, overviews);
+    }
 
-    const changedBtn = filterGroup.createEl("button", {
-      text: `Changed only (${wouldChangeCount})`,
-      cls: this.changedOnly ? "mod-cta" : "",
+    // Step 3 · Per-file details (filter toolbar + split view + pagination)
+    const step3Box = contentEl.createDiv({
+      cls: "decisions-preview-section decisions-step-section",
     });
-    changedBtn.addEventListener("click", () => {
-      this.changedOnly = !this.changedOnly;
-      this.page = 0;
-      this.render();
+    const step3Header = step3Box.createDiv({ cls: "decisions-step-header" });
+    const step3TitleGroup = step3Header.createDiv({ cls: "decisions-step-title-group" });
+    step3TitleGroup.createSpan({
+      cls: "decisions-step-badge",
+      text: "3 · Per-file details",
     });
-
-    const thresholdBtn = filterGroup.createEl("button", {
-      text: "Above threshold only",
-      cls: this.aboveThresholdOnly ? "mod-cta" : "",
-    });
-    thresholdBtn.addEventListener("click", () => {
-      this.aboveThresholdOnly = !this.aboveThresholdOnly;
-      this.page = 0;
-      this.render();
+    step3TitleGroup.createSpan({
+      cls: "decisions-preview-meta",
+      text: "Review individual notes and approve what gets changed",
     });
 
-    const flaggedBtn = filterGroup.createEl("button", {
-      text: `Triage / Risk (${flaggedCount})`,
-      cls: this.flaggedOnly ? "mod-cta" : "",
-    });
-    flaggedBtn.addEventListener("click", () => {
-      this.flaggedOnly = !this.flaggedOnly;
-      this.page = 0;
-      this.render();
-    });
-
-    const selectGroup = toolbar.createDiv({ cls: "decisions-filter-group" });
-    const filtered = this.getFilteredItems();
+    const filtered = this.getFilteredItems(adjustedMap);
+    const selectGroup = step3Header.createDiv({ cls: "decisions-filter-group" });
 
     const selectAllBtn = selectGroup.createEl("button", { text: "Select all visible" });
     selectAllBtn.addEventListener("click", () => {
@@ -549,7 +1021,70 @@ export class BulkReviewModal extends Modal {
       this.render();
     });
 
-    // Paginated collapsed rows with lazy diff mounting
+    const step3Body = step3Box.createDiv({ cls: "decisions-step-body" });
+
+    // Filter buttons
+    const filterBar = step3Body.createDiv({ cls: "decisions-filter-group decisions-step3-filters" });
+    const noSubFilter = !this.changedOnly && !this.aboveThresholdOnly && !this.flaggedOnly;
+
+    const allModifiedBtn = filterBar.createEl("button", {
+      text: `All modified (${stats.filesToModify})`,
+      cls: noSubFilter ? "mod-cta" : "",
+      attr: {
+        "aria-label":
+          "Show every note modified by this run (values, flags, or completion stamps)",
+      },
+    });
+    allModifiedBtn.addEventListener("click", () => {
+      this.changedOnly = false;
+      this.aboveThresholdOnly = false;
+      this.flaggedOnly = false;
+      this.page = 0;
+      this.render();
+    });
+
+    const changedBtn = filterBar.createEl("button", {
+      text: `Changed only (${wouldChangeCount})`,
+      cls: this.changedOnly ? "mod-cta" : "",
+      attr: {
+        "aria-label": "Show only notes with a different proposed value or tag",
+      },
+    });
+    changedBtn.addEventListener("click", () => {
+      this.changedOnly = !this.changedOnly;
+      this.page = 0;
+      this.render();
+    });
+
+    const thresholdBtn = filterBar.createEl("button", {
+      text: "Confident only",
+      cls: this.aboveThresholdOnly ? "mod-cta" : "",
+      attr: {
+        "aria-label":
+          "Show only notes with at least one value meeting your confidence threshold",
+      },
+    });
+    thresholdBtn.addEventListener("click", () => {
+      this.aboveThresholdOnly = !this.aboveThresholdOnly;
+      this.page = 0;
+      this.render();
+    });
+
+    const flaggedBtn = filterBar.createEl("button", {
+      text: `Needs review / Risk (${adjustedFlaggedCount})`,
+      cls: this.flaggedOnly ? "mod-cta" : "",
+      attr: {
+        "aria-label":
+          "Notes where the AI wasn't sure enough (Needs review) or a sensitive-content check triggered (Risk alert)",
+      },
+    });
+    flaggedBtn.addEventListener("click", () => {
+      this.flaggedOnly = !this.flaggedOnly;
+      this.page = 0;
+      this.render();
+    });
+
+    // Side-by-side split view: live note preview pane (left) + paginated note list (right)
     const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
     if (this.page >= totalPages) {
       this.page = totalPages - 1;
@@ -557,7 +1092,21 @@ export class BulkReviewModal extends Modal {
     const start = this.page * PAGE_SIZE;
     const pageItems = filtered.slice(start, start + PAGE_SIZE);
 
-    const listEl = contentEl.createDiv({ cls: "decisions-file-list" });
+    if (pageItems.length === 0) {
+      this.activePath = null;
+    } else if (!this.activePath || !pageItems.some((i) => i.path === this.activePath)) {
+      this.activePath = pageItems[0].path;
+    }
+
+    const splitEl = step3Body.createDiv({ cls: "decisions-split-layout" });
+    this.previewPaneEl = splitEl.createDiv({ cls: "decisions-note-pane" });
+    const activeItem = this.activePath
+      ? pageItems.find((i) => i.path === this.activePath) ?? null
+      : null;
+    this.renderNotePreviewPane(activeItem);
+
+    const listEl = splitEl.createDiv({ cls: "decisions-file-list" });
+    this.listEl = listEl;
     if (pageItems.length === 0) {
       listEl.createDiv({
         cls: "decisions-preview-meta",
@@ -570,7 +1119,7 @@ export class BulkReviewModal extends Modal {
     }
 
     if (totalPages > 1) {
-      const pager = contentEl.createDiv({ cls: "decisions-pagination" });
+      const pager = step3Body.createDiv({ cls: "decisions-pagination" });
       const prevBtn = pager.createEl("button", { text: "Previous" });
       prevBtn.disabled = this.page === 0;
       prevBtn.addEventListener("click", () => {
@@ -595,12 +1144,14 @@ export class BulkReviewModal extends Modal {
     if (overwriteCount > 0) {
       contentEl.createDiv({
         cls: "decisions-warning-box",
-        text: `This will overwrite ${overwriteCount} existing frontmatter ${overwriteCount === 1 ? "value" : "values"}.`,
+        text: `This will replace ${overwriteCount} existing property ${overwriteCount === 1 ? "value" : "values"}.`,
       });
     }
 
-    // Footer actions
-    const footer = contentEl.createDiv({ cls: "decisions-preview-footer" });
+    // Footer actions (colocated Save threshold changes checkbox beside Approve & Apply)
+    const footer = contentEl.createDiv({
+      cls: "decisions-preview-footer decisions-footer-split",
+    });
 
     const exportBtn = footer.createEl("button", { text: "Export report (.md)" });
     exportBtn.disabled = this.result.items.length === 0;
@@ -621,10 +1172,28 @@ export class BulkReviewModal extends Modal {
       }
     });
 
-    const cancelBtn = footer.createEl("button", { text: "Cancel" });
+    const footerRight = footer.createDiv({ cls: "decisions-footer-right" });
+    const modifiedChanges = this.getAllModifiedThresholdChanges();
+    if (modifiedChanges.length > 0) {
+      const saveCbLabel = footerRight.createEl("label", {
+        cls: "decisions-threshold-save-cb",
+        attr: {
+          "aria-label": `Will update: ${modifiedChanges.map((c) => c.label).join(", ")}`,
+        },
+      });
+      const saveCb = saveCbLabel.createEl("input", { type: "checkbox" });
+      saveCb.checked = this.saveThresholdsOnApprove;
+      saveCb.addEventListener("change", () => {
+        this.saveThresholdsOnApprove = saveCb.checked;
+      });
+      saveCbLabel.createSpan({ text: "Save threshold changes to ruleset" });
+    }
+
+    const footerBtns = footerRight.createDiv({ cls: "decisions-footer-buttons" });
+    const cancelBtn = footerBtns.createEl("button", { text: "Cancel" });
     cancelBtn.addEventListener("click", () => this.close());
 
-    const applyBtn = footer.createEl("button", {
+    const applyBtn = footerBtns.createEl("button", {
       text: `Approve & Apply (${this.selectedPaths.size} selected)`,
       cls: "mod-cta",
     });
@@ -651,6 +1220,23 @@ export class BulkReviewModal extends Modal {
         if (summary.errors.length > 0) {
           parts.push(`${summary.errors.length} error(s)`);
         }
+        if (this.saveThresholdsOnApprove) {
+          const pendingChanges = this.getAllModifiedThresholdChanges();
+          let savedCount = 0;
+          for (const change of pendingChanges) {
+            const ok = await this.saveThresholdChange(
+              change.rulesetId,
+              change.nextValue,
+              change.overrideKind,
+              change.overrideKey,
+              change.field
+            );
+            if (ok) savedCount += 1;
+          }
+          if (savedCount > 0) {
+            parts.push(`saved ${savedCount} threshold change(s)`);
+          }
+        }
         new Notice(`Decisions: ${parts.join(", ")}.`, 7000);
         this.close();
       } catch (err) {
@@ -662,12 +1248,1395 @@ export class BulkReviewModal extends Modal {
     });
   }
 
+  private jumpToNote(path: string): void {
+    const adjustedMap = new Map(
+      this.result.items.map((item) => [item.path, this.getAdjustedItem(item)])
+    );
+    let filtered = this.getFilteredItems(adjustedMap);
+    if (!filtered.some((i) => i.path === path)) {
+      this.changedOnly = false;
+      this.aboveThresholdOnly = false;
+      this.flaggedOnly = false;
+      filtered = this.getFilteredItems(adjustedMap);
+    }
+    const idx = filtered.findIndex((i) => i.path === path);
+    if (idx >= 0) {
+      this.page = Math.floor(idx / PAGE_SIZE);
+    }
+    this.activePath = path;
+    this.render();
+
+    const listEl = this.listEl;
+    const rowEl = this.rowEls.get(path);
+    if (listEl && rowEl) {
+      const top = rowEl.offsetTop;
+      const bottom = top + rowEl.offsetHeight;
+      if (top < listEl.scrollTop || bottom > listEl.scrollTop + listEl.clientHeight) {
+        listEl.scrollTop = Math.max(
+          0,
+          top - listEl.clientHeight / 2 + rowEl.offsetHeight / 2
+        );
+      }
+    }
+
+    const paneEl = this.previewPaneEl;
+    if (paneEl) {
+      paneEl.scrollIntoView({ behavior: "smooth", block: "start" });
+      paneEl.removeClass("is-flash");
+      // Force reflow so rapid dot clicks replay the highlight pulse
+      void paneEl.offsetWidth;
+      paneEl.addClass("is-flash");
+      window.setTimeout(() => {
+        paneEl.removeClass("is-flash");
+      }, 900);
+    }
+  }
+
+  private renderStep1ConfidenceSection(
+    container: HTMLElement,
+    adjustedItems: DryRunFileItem[],
+    overviewByKey: Map<string, BulkFieldOverview>
+  ): void {
+    const fieldEntries = Array.from(this.savedFieldThresholds.entries());
+    const rulesetIds = Array.from(this.savedThresholds.keys());
+    const multiRuleset = rulesetIds.length > 1;
+    const rulesetsWithInherited = rulesetIds.filter((rsId) =>
+      fieldEntries.some(
+        ([, info]) =>
+          info.rulesetId === rsId && !info.hasCustomThreshold && !info.isFlagAbove
+      )
+    );
+
+    if (!this.selectedThresholdTarget) {
+      if (fieldEntries.length > 0) {
+        this.selectedThresholdTarget = `field::${fieldEntries[0][0]}`;
+      } else if (rulesetsWithInherited.length > 0) {
+        this.selectedThresholdTarget = `ruleset::${rulesetsWithInherited[0]}`;
+      } else {
+        return;
+      }
+    }
+
+    const isFieldTarget = this.selectedThresholdTarget.startsWith("field::");
+    const targetFieldKey = isFieldTarget ? this.selectedThresholdTarget.slice(7) : "";
+    const targetRulesetId = isFieldTarget
+      ? this.savedFieldThresholds.get(targetFieldKey)?.rulesetId ?? ""
+      : this.selectedThresholdTarget.slice(8);
+    const fieldInfo = isFieldTarget
+      ? this.savedFieldThresholds.get(targetFieldKey)
+      : undefined;
+    const isRisk = fieldInfo?.isFlagAbove === true;
+
+    const savedVal = fieldInfo
+      ? fieldInfo.value
+      : this.savedThresholds.get(targetRulesetId) ?? 0.85;
+    const currentVal = fieldInfo
+      ? this.getEffectiveFieldThreshold(targetFieldKey)
+      : this.thresholdOverrides.get(targetRulesetId) ?? savedVal;
+    const savedPct = Math.round(savedVal * 100);
+    const currentPct = Math.round(currentVal * 100);
+    const isModified = currentPct !== savedPct;
+
+    const minPct = isRisk ? 5 : 50;
+    const maxPct = isRisk ? 95 : 99;
+    const spanMin = isRisk ? 0 : 50;
+    const spanMax = 100;
+    const bucketSize = isRisk ? 10 : 5;
+
+    interface EligiblePoint {
+      path: string;
+      shortName: string;
+      valueStr: string;
+      rawConf: number;
+      isPromotedGuess: boolean;
+    }
+
+    const eligiblePoints: EligiblePoint[] = [];
+    let alreadyFilledCount = 0;
+
+    for (const item of adjustedItems) {
+      const shortName = item.path.split("/").pop() ?? item.path;
+      for (const plan of item.plans) {
+        if (plan.rulesetId !== targetRulesetId) continue;
+        for (const ev of plan.fieldEvaluations) {
+          if (ev.status === "missing_answer") continue;
+          const matchesTarget = fieldInfo
+            ? ev.field === fieldInfo.field
+            : !ev.hasCustomThreshold && !ev.isFlagAbove;
+          if (!matchesTarget) continue;
+          if (ev.status === "skip_existing") {
+            alreadyFilledCount += 1;
+            continue;
+          }
+          const valueStr = isRisk
+            ? String(ev.proposedValue ?? "false")
+            : String(ev.proposedValue ?? "");
+          eligiblePoints.push({
+            path: item.path,
+            shortName,
+            valueStr,
+            rawConf: ev.probabilityOrConfidence,
+            isPromotedGuess: ev.appliedBestGuess === true,
+          });
+        }
+      }
+    }
+
+    const distinctValues = sortFieldValueLabels(
+      eligiblePoints.map((pt) => pt.valueStr).filter((v) => v !== "")
+    );
+    const colorValues = isRisk
+      ? ["true", "false"]
+      : distinctValues.length > 0
+        ? distinctValues
+        : ["true", "false"];
+
+    const useDotView =
+      Boolean(fieldInfo) &&
+      eligiblePoints.length > 0 &&
+      eligiblePoints.length <= DOT_VIEW_MAX_NOTES &&
+      (isRisk || (distinctValues.length > 0 && distinctValues.length <= DOT_VIEW_MAX_LANES));
+
+    const section = container.createDiv({
+      cls: "decisions-preview-section decisions-step-section",
+    });
+
+    // Step 1 Header: step badge + target switcher pills + interaction hint
+    const headerRow = section.createDiv({ cls: "decisions-step-header" });
+    const leftGroup = headerRow.createDiv({ cls: "decisions-step-title-group" });
+    leftGroup.createSpan({
+      cls: "decisions-step-badge",
+      text: "1 · AI confidence",
+    });
+
+    const pillsWrap = leftGroup.createDiv({ cls: "decisions-target-pills" });
+    for (const [fieldKey, info] of fieldEntries) {
+      const ov = overviewByKey.get(fieldKey);
+      const isSelected = this.selectedThresholdTarget === `field::${fieldKey}`;
+      const isMod = this.isFieldThresholdModified(fieldKey);
+      const prefix = multiRuleset ? `${info.rulesetId} · ` : "";
+      const countText = ov ? ` · ${ov.writtenCount}/${ov.eligibleCount}` : "";
+      const pill = pillsWrap.createEl("button", {
+        cls: `decisions-target-pill${isSelected ? " is-selected" : isMod ? " is-modified" : ""}`,
+        text: `${prefix}${info.field}${countText}${isMod ? " •" : ""}`,
+        attr: {
+          type: "button",
+          "aria-label": info.isFlagAbove
+            ? `Tune risk alert threshold for ${info.field}`
+            : `Tune confidence threshold for ${info.field}`,
+        },
+      });
+      pill.addEventListener("click", () => {
+        this.selectedThresholdTarget = `field::${fieldKey}`;
+        this.render();
+      });
+    }
+
+    for (const rsId of rulesetsWithInherited) {
+      const isSelected = this.selectedThresholdTarget === `ruleset::${rsId}`;
+      const rsOverride = this.thresholdOverrides.get(rsId);
+      const rsSaved = this.savedThresholds.get(rsId) ?? 0.85;
+      const isMod =
+        rsOverride !== undefined &&
+        Math.round(rsOverride * 100) !== Math.round(rsSaved * 100);
+      const label = multiRuleset ? `${rsId} default` : "Ruleset default";
+      const pill = pillsWrap.createEl("button", {
+        cls: `decisions-target-pill${isSelected ? " is-selected" : isMod ? " is-modified" : ""}`,
+        text: `${label}${isMod ? " •" : ""}`,
+        attr: {
+          type: "button",
+          "aria-label": `Tune default confidence threshold for ${rsId}`,
+        },
+      });
+      pill.addEventListener("click", () => {
+        this.selectedThresholdTarget = `ruleset::${rsId}`;
+        this.render();
+      });
+    }
+
+    headerRow.createSpan({
+      cls: "decisions-preview-meta decisions-step-hint",
+      text: useDotView
+        ? "Click any dot to read · drag to move cutoff"
+        : `Showing grouped bars for ${eligiblePoints.length} ${eligiblePoints.length === 1 ? "check" : "checks"} (dots shown for ≤${DOT_VIEW_MAX_NOTES} notes)`,
+    });
+
+    // 1-line plain-English scope hint
+    const savedDefaultPct = Math.round(
+      (this.savedThresholds.get(targetRulesetId) ?? 0.85) * 100
+    );
+    let scopeText = "";
+    if (fieldInfo) {
+      if (fieldInfo.isFlagAbove) {
+        scopeText = `Risk alert threshold (flag_above) for ${fieldInfo.field} — marks true and flags notes when probability meets or exceeds this cutoff.`;
+      } else if (fieldInfo.hasCustomThreshold) {
+        scopeText = `Custom threshold for ${fieldInfo.field} only — overrides the ${savedDefaultPct}% ruleset default.`;
+      } else {
+        scopeText = `Currently uses the ${savedDefaultPct}% ruleset default. Dragging here gives ${fieldInfo.field} its own custom threshold.`;
+      }
+    } else {
+      const inheritedNames = fieldEntries
+        .filter(
+          ([, info]) =>
+            info.rulesetId === targetRulesetId &&
+            !info.hasCustomThreshold &&
+            !info.isFlagAbove
+        )
+        .map(([, info]) => info.field);
+      const customNames = fieldEntries
+        .filter(
+          ([, info]) =>
+            info.rulesetId === targetRulesetId &&
+            (info.hasCustomThreshold || info.isFlagAbove)
+        )
+        .map(([, info]) => info.field);
+      scopeText = `Applies to properties without their own threshold (${inheritedNames.join(", ")}).`;
+      if (customNames.length > 0) {
+        scopeText += ` Custom ones (${customNames.join(", ")}) stay separate.`;
+      }
+    }
+    section.createDiv({ cls: "decisions-scope-hint", text: scopeText });
+
+    // Plot card
+    const histCard = section.createDiv({ cls: "decisions-hist-card" });
+    const legendRow = histCard.createDiv({ cls: "decisions-hist-header" });
+    const titleSpan = legendRow.createEl("strong", {
+      text: useDotView
+        ? isRisk
+          ? `Each dot is one risk check (${eligiblePoints.length}${alreadyFilledCount > 0 ? ` · ${alreadyFilledCount} already filled` : ""})`
+          : `Each dot is one eligible note (${eligiblePoints.length}${alreadyFilledCount > 0 ? ` · ${alreadyFilledCount} already filled` : ""})`
+        : fieldInfo
+          ? `Grouped confidence bars — ${fieldInfo.field}`
+          : `Grouped confidence bars — ${targetRulesetId} default`,
+    });
+    titleSpan.addClass("decisions-hist-title");
+
+    if (fieldInfo) {
+      const legendWrap = legendRow.createDiv({ cls: "decisions-val-legend" });
+      for (const val of colorValues) {
+        const chip = legendWrap.createSpan({ cls: "decisions-val-legend-item" });
+        const swatch = chip.createSpan({ cls: "decisions-val-swatch" });
+        swatch.style.background = getValueColorVar(val, colorValues, isRisk);
+        chip.createSpan({
+          text: isRisk ? (val === "true" ? "Risk alert" : "Clear") : val,
+        });
+      }
+    } else if (alreadyFilledCount > 0) {
+      legendRow.createSpan({
+        cls: "decisions-preview-meta",
+        text: `${alreadyFilledCount} already filled (preserved)`,
+      });
+    }
+
+    const leftCutoffLabel = isRisk
+      ? "← Clear (false)"
+      : this.triageMode === "write_flags"
+        ? "← Flagged for review"
+        : this.triageMode === "apply_best_guess"
+          ? "← Best guess written"
+          : "← Left blank";
+    const rightCutoffLabel = isRisk ? "Risk alert (true) →" : "Will be written →";
+
+    const cutPosFor = (pctVal: number): number =>
+      Math.min(99, Math.max(0, ((pctVal - spanMin) / (spanMax - spanMin)) * 100));
+    const savedPos = cutPosFor(savedPct);
+
+    const makeSpatialHeader = (parent: HTMLElement): ((pctVal: number) => void) => {
+      const spatial = parent.createDiv({ cls: "decisions-spatial-header" });
+      const leftEl = spatial.createSpan({
+        cls: "decisions-spatial-left",
+        text: leftCutoffLabel,
+      });
+      const rightEl = spatial.createSpan({
+        cls: `decisions-spatial-right${isRisk ? " is-risk" : ""}`,
+        text: rightCutoffLabel,
+      });
+      const update = (pctVal: number): void => {
+        const pos = cutPosFor(pctVal);
+        leftEl.style.display = pos >= 16 ? "" : "none";
+        rightEl.style.display = pos <= 82 ? "" : "none";
+      };
+      update(currentPct);
+      return update;
+    };
+
+    const commitPct = (nextPct: number): void => {
+      if (fieldInfo) {
+        const base =
+          !fieldInfo.isFlagAbove && !fieldInfo.hasCustomThreshold
+            ? this.thresholdOverrides.get(fieldInfo.rulesetId) ?? fieldInfo.value
+            : fieldInfo.value;
+        if (nextPct === Math.round(base * 100)) {
+          this.fieldThresholdOverrides.delete(targetFieldKey);
+        } else {
+          this.fieldThresholdOverrides.set(targetFieldKey, nextPct / 100);
+        }
+      } else {
+        if (nextPct === savedPct) {
+          this.thresholdOverrides.delete(targetRulesetId);
+        } else {
+          this.thresholdOverrides.set(targetRulesetId, nextPct / 100);
+        }
+      }
+      this.page = 0;
+      this.render();
+    };
+
+    const shadeKindCls = isRisk
+      ? ""
+      : this.triageMode === "write_flags"
+        ? " is-triage"
+        : this.triageMode === "apply_best_guess"
+          ? " is-guess"
+          : "";
+
+    const bindPlotDragAndKeys = (
+      plotEl: HTMLElement,
+      onPreview: (pctVal: number) => void,
+      dotClickTarget?: { path: string; startX: number; startY: number }
+    ): void => {
+      const pctFromClientX = (clientX: number): number => {
+        const rect = plotEl.getBoundingClientRect();
+        if (rect.width <= 0) return currentPct;
+        const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+        const raw = spanMin + ratio * (spanMax - spanMin);
+        return Math.min(maxPct, Math.max(minPct, Math.round(raw)));
+      };
+
+      let dragging = false;
+      let lastDragPct = currentPct;
+
+      const startDrag = (evt: PointerEvent): void => {
+        dragging = true;
+        plotEl.addClass("is-dragging");
+        if (plotEl.setPointerCapture) {
+          try {
+            plotEl.setPointerCapture(evt.pointerId);
+          } catch {
+            // ignore synthetic pointer events
+          }
+        }
+        lastDragPct = pctFromClientX(evt.clientX);
+        onPreview(lastDragPct);
+      };
+
+      plotEl.addEventListener("pointerdown", (evt) => {
+        if (dotClickTarget) return;
+        startDrag(evt);
+      });
+      plotEl.addEventListener("pointermove", (evt) => {
+        if (!dragging) return;
+        lastDragPct = pctFromClientX(evt.clientX);
+        onPreview(lastDragPct);
+      });
+      const finishDrag = (evt: PointerEvent): void => {
+        if (!dragging) return;
+        dragging = false;
+        plotEl.removeClass("is-dragging");
+        if (plotEl.releasePointerCapture && plotEl.hasPointerCapture?.(evt.pointerId)) {
+          plotEl.releasePointerCapture(evt.pointerId);
+        }
+        commitPct(lastDragPct);
+      };
+      plotEl.addEventListener("pointerup", finishDrag);
+      plotEl.addEventListener("pointercancel", finishDrag);
+      plotEl.addEventListener("keydown", (evt) => {
+        if (evt.key === "ArrowLeft" || evt.key === "ArrowDown") {
+          evt.preventDefault();
+          commitPct(Math.max(minPct, currentPct - 1));
+        } else if (evt.key === "ArrowRight" || evt.key === "ArrowUp") {
+          evt.preventDefault();
+          commitPct(Math.min(maxPct, currentPct + 1));
+        }
+      });
+    };
+
+    const deltaElRef: { el: HTMLElement | null } = { el: null };
+    const updateDeltaText = (pctVal: number): void => {
+      const containerEl = deltaElRef.el;
+      if (!containerEl) return;
+      containerEl.empty();
+      const thr = pctVal / 100;
+      const savedThr = savedPct / 100;
+      if (pctVal === savedPct) return;
+      const verb =
+        pctVal < savedPct
+          ? `Lowering ${savedPct}% → ${pctVal}% adds:`
+          : `Raising ${savedPct}% → ${pctVal}% drops:`;
+      containerEl.createSpan({ cls: "decisions-delta-verb", text: verb });
+      if (isRisk) {
+        const nowC = eligiblePoints.filter((p) => p.rawConf >= thr).length;
+        const oldC = eligiblePoints.filter((p) => p.rawConf >= savedThr).length;
+        const d = nowC - oldC;
+        const item = containerEl.createSpan({ cls: "decisions-delta-item" });
+        const sw = item.createSpan({ cls: "decisions-val-swatch" });
+        sw.style.background = "var(--color-red)";
+        item.createSpan({ text: `${d > 0 ? "+" : ""}${d} risk ${Math.abs(d) === 1 ? "alert" : "alerts"}` });
+        return;
+      }
+      if (fieldInfo && colorValues.length <= 6) {
+        for (const val of colorValues) {
+          const nowC = eligiblePoints.filter(
+            (p) => p.valueStr === val && p.rawConf >= thr
+          ).length;
+          const oldC = eligiblePoints.filter(
+            (p) => p.valueStr === val && p.rawConf >= savedThr
+          ).length;
+          const d = nowC - oldC;
+          const item = containerEl.createSpan({
+            cls: `decisions-delta-item${d === 0 ? " is-zero" : ""}`,
+          });
+          const sw = item.createSpan({ cls: "decisions-val-swatch" });
+          sw.style.background = getValueColorVar(val, colorValues, false);
+          item.createSpan({ text: `${d > 0 ? "+" : ""}${d} ${val}` });
+        }
+      } else {
+        const nowC = eligiblePoints.filter((p) => p.rawConf >= thr).length;
+        const oldC = eligiblePoints.filter((p) => p.rawConf >= savedThr).length;
+        const d = nowC - oldC;
+        containerEl.createSpan({
+          cls: "decisions-delta-item",
+          text: `${d > 0 ? "+" : ""}${d} ${Math.abs(d) === 1 ? "check" : "checks"}`,
+        });
+      }
+    };
+
+    if (eligiblePoints.length === 0) {
+      histCard.createDiv({
+        cls: "decisions-preview-meta",
+        text: "All notes already have a value for this property.",
+      });
+    } else if (useDotView) {
+      const spatialWrap = histCard.createDiv({ cls: "decisions-swim-spatial" });
+      const updateSpatial = makeSpatialHeader(spatialWrap);
+
+      const swimWrap = histCard.createDiv({ cls: "decisions-swim-wrap" });
+
+      // Reverse numeric values so highest rating sits at the top; keep true above false
+      const laneValues = isRisk
+        ? ["p(true)"]
+        : distinctValues.every((v) => v.trim() !== "" && Number.isFinite(Number(v)))
+          ? [...distinctValues].reverse()
+          : distinctValues;
+
+      const dotRefs: Array<{
+        btn: HTMLButtonElement;
+        point: EligiblePoint;
+        color: string;
+      }> = [];
+      const laneRatioRefs: Array<{
+        el: HTMLElement;
+        points: EligiblePoint[];
+      }> = [];
+
+      const applyDotVisual = (
+        btn: HTMLButtonElement,
+        point: EligiblePoint,
+        color: string,
+        pctVal: number
+      ): void => {
+        const meets = point.rawConf >= pctVal / 100;
+        btn.removeClass(
+          "is-above",
+          "is-below-skip",
+          "is-below-triage",
+          "is-below-guess",
+          "is-risk"
+        );
+        if (isRisk) {
+          if (meets) {
+            btn.addClass("is-risk");
+            btn.style.background = "var(--color-red)";
+            btn.style.borderColor = "var(--color-red)";
+          } else {
+            btn.addClass("is-below-skip");
+            btn.style.background = "var(--background-primary)";
+            btn.style.borderColor = "var(--color-blue)";
+          }
+          return;
+        }
+        if (meets) {
+          btn.addClass("is-above");
+          btn.style.background = color;
+          btn.style.borderColor = color;
+        } else if (this.triageMode === "write_flags") {
+          btn.addClass("is-below-triage");
+          btn.style.background = "var(--background-primary)";
+          btn.style.borderColor = "var(--color-orange)";
+        } else if (this.triageMode === "apply_best_guess" || point.isPromotedGuess) {
+          btn.addClass("is-below-guess");
+          btn.style.background = `color-mix(in srgb, ${color} 42%, var(--background-primary))`;
+          btn.style.borderColor = color;
+        } else {
+          btn.addClass("is-below-skip");
+          btn.style.background = "var(--background-primary)";
+          btn.style.borderColor = "var(--text-muted)";
+        }
+      };
+
+      let previewFn: (pctVal: number) => void = () => {};
+
+      for (const laneLabel of laneValues) {
+        const color = isRisk
+          ? "var(--color-red)"
+          : getValueColorVar(laneLabel, colorValues, false);
+        const lanePoints = (
+          isRisk
+            ? [...eligiblePoints]
+            : eligiblePoints.filter((p) => p.valueStr === laneLabel)
+        ).sort((a, b) => a.rawConf - b.rawConf || a.path.localeCompare(b.path));
+
+        const laneRow = swimWrap.createDiv({ cls: "decisions-swim-lane" });
+        const labelEl = laneRow.createDiv({ cls: "decisions-swim-label" });
+        const swatch = labelEl.createSpan({ cls: "decisions-val-swatch" });
+        swatch.style.background = color;
+        labelEl.createSpan({ text: laneLabel });
+
+        const trackEl = laneRow.createDiv({ cls: "decisions-swim-track" });
+        const placed: Array<{ x: number; yOff: number }> = [];
+        const offsets = [0, -9, 9, -16, 16];
+
+        for (const pt of lanePoints) {
+          const x = Math.min(
+            99,
+            Math.max(1, ((pt.rawConf * 100 - spanMin) / (spanMax - spanMin)) * 100)
+          );
+          const neighbors = placed.filter((p) => Math.abs(p.x - x) < 3.6);
+          const yOff = offsets[neighbors.length % offsets.length];
+          placed.push({ x, yOff });
+
+          const confDisplay = Math.round(pt.rawConf * 100);
+          const dotBtn = trackEl.createEl("button", {
+            cls: `decisions-swim-dot${pt.path === this.activePath ? " is-inspected" : ""}`,
+            attr: {
+              type: "button",
+              "data-note-path": pt.path,
+              "aria-label": `${pt.shortName}: ${pt.valueStr} (${confDisplay}%) — click to read note`,
+              title: `${pt.shortName}: ${pt.valueStr} (${confDisplay}%) — click to read note`,
+            },
+          });
+          dotBtn.style.left = `${x}%`;
+          dotBtn.style.top = `calc(50% + ${yOff}px)`;
+          applyDotVisual(dotBtn, pt, color, currentPct);
+          dotRefs.push({ btn: dotBtn, point: pt, color });
+
+          // Distinguish quick click (jump to note) from horizontal drag (move cutoff)
+          dotBtn.addEventListener("pointerdown", (evt) => {
+            evt.stopPropagation();
+            const startX = evt.clientX;
+            const startY = evt.clientY;
+            let moved = false;
+            let lastPct = currentPct;
+
+            const onMove = (moveEvt: PointerEvent): void => {
+              if (!moved && Math.hypot(moveEvt.clientX - startX, moveEvt.clientY - startY) < 4) {
+                return;
+              }
+              moved = true;
+              const rect = overlayEl.getBoundingClientRect();
+              if (rect.width > 0) {
+                const ratio = Math.min(1, Math.max(0, (moveEvt.clientX - rect.left) / rect.width));
+                lastPct = Math.min(maxPct, Math.max(minPct, Math.round(spanMin + ratio * (spanMax - spanMin))));
+                previewFn(lastPct);
+              }
+            };
+            const onUp = (): void => {
+              window.removeEventListener("pointermove", onMove);
+              window.removeEventListener("pointerup", onUp);
+              window.removeEventListener("pointercancel", onUp);
+              if (moved) {
+                commitPct(lastPct);
+              } else {
+                this.jumpToNote(pt.path);
+              }
+            };
+            window.addEventListener("pointermove", onMove);
+            window.addEventListener("pointerup", onUp);
+            window.addEventListener("pointercancel", onUp);
+          });
+        }
+
+        const ratioEl = laneRow.createSpan({ cls: "decisions-swim-ratio" });
+        laneRatioRefs.push({ el: ratioEl, points: lanePoints });
+      }
+
+      const overlayEl = swimWrap.createDiv({
+        cls: "decisions-swim-overlay",
+        attr: {
+          role: "slider",
+          tabindex: "0",
+          "aria-label": `Confidence cutoff line for ${fieldInfo?.field ?? targetRulesetId}`,
+          "aria-valuemin": String(minPct),
+          "aria-valuemax": String(maxPct),
+          "aria-valuenow": String(currentPct),
+        },
+      });
+      const shadeEl = overlayEl.createDiv({
+        cls: `decisions-swim-shade${shadeKindCls}`,
+      });
+      const savedLine = overlayEl.createDiv({ cls: "decisions-hist-saved-line is-swim" });
+      savedLine.style.left = `${savedPos}%`;
+      if (isModified) {
+        const savedTag = savedLine.createSpan({
+          cls: "decisions-hist-saved-tag",
+          text: `saved ${savedPct}%`,
+        });
+        if (savedPos > 74) {
+          savedTag.style.right = "4px";
+        } else {
+          savedTag.style.left = "4px";
+        }
+      }
+      const cutLine = overlayEl.createDiv({ cls: "decisions-hist-cutoff is-swim" });
+      cutLine.createDiv({ cls: "decisions-hist-cutoff-line" });
+      const cutTag = cutLine.createSpan({
+        cls: "decisions-hist-cutoff-tag",
+        text: `${currentPct}%`,
+      });
+
+      const updateSwimRatios = (pctVal: number): void => {
+        const thr = pctVal / 100;
+        for (const { el, points } of laneRatioRefs) {
+          const active = points.filter(
+            (p) =>
+              p.rawConf >= thr ||
+              (!isRisk && (this.triageMode === "apply_best_guess" || p.isPromotedGuess))
+          ).length;
+          el.setText(`${active}/${points.length}`);
+        }
+      };
+
+      previewFn = (pctVal: number): void => {
+        const pos = cutPosFor(pctVal);
+        cutLine.style.left = `${pos}%`;
+        shadeEl.style.width = `${pos}%`;
+        cutTag.setText(`${pctVal}%`);
+        overlayEl.setAttr("aria-valuenow", String(pctVal));
+        updateSpatial(pctVal);
+        for (const { btn, point, color } of dotRefs) {
+          applyDotVisual(btn, point, color, pctVal);
+        }
+        updateSwimRatios(pctVal);
+        updateDeltaText(pctVal);
+      };
+      previewFn(currentPct);
+      bindPlotDragAndKeys(overlayEl, previewFn);
+
+      const axisEl = histCard.createDiv({ cls: "decisions-hist-axis is-swim" });
+      const axisLabels = isRisk
+        ? ["0%", "20%", "40%", "60%", "80%", "100%"]
+        : ["50%", "60%", "70%", "80%", "90%", "100%"];
+      for (const lbl of axisLabels) {
+        axisEl.createSpan({ text: lbl });
+      }
+      const axisCaption = histCard.createDiv({ cls: "decisions-hist-axis-caption is-swim" });
+      axisCaption.createSpan({ text: isRisk ? "← Less likely" : "← Less confident" });
+      axisCaption.createSpan({ text: isRisk ? "More likely →" : "More confident →" });
+    } else {
+      // Grouped value-colored stacked-bar fallback (large batches >40 notes, >6 values, or Ruleset default)
+      const updateSpatial = makeSpatialHeader(histCard);
+
+      const buckets: Array<{ lo: number; hi: number; items: EligiblePoint[] }> = Array.from(
+        { length: 10 },
+        (_, idx) => ({
+          lo: spanMin + idx * bucketSize,
+          hi: idx === 9 ? spanMax : spanMin + (idx + 1) * bucketSize - 1,
+          items: [],
+        })
+      );
+      for (const pt of eligiblePoints) {
+        const confPctRaw = pt.rawConf * 100;
+        const idx = Math.min(
+          9,
+          Math.max(0, Math.floor((confPctRaw - spanMin) / bucketSize))
+        );
+        buckets[idx].items.push(pt);
+      }
+
+      const plotEl = histCard.createDiv({
+        cls: "decisions-hist-plot",
+        attr: {
+          role: "slider",
+          tabindex: "0",
+          "aria-label": "Drag confidence threshold cutoff",
+          "aria-valuemin": String(minPct),
+          "aria-valuemax": String(maxPct),
+          "aria-valuenow": String(currentPct),
+        },
+      });
+      const shadeEl = plotEl.createDiv({
+        cls: `decisions-swim-shade is-hist${shadeKindCls}`,
+      });
+      const barsEl = plotEl.createDiv({ cls: "decisions-hist-bars" });
+      const maxBucket = Math.max(1, ...buckets.map((b) => b.items.length));
+
+      const stackRefs: Array<{
+        stackEl: HTMLElement;
+        items: EligiblePoint[];
+      }> = [];
+
+      for (const bucket of buckets) {
+        const count = bucket.items.length;
+        const bucketEl = barsEl.createDiv({
+          cls: "decisions-hist-bucket",
+          attr: {
+            "aria-label": `${bucket.lo}–${bucket.hi}%: ${count} ${count === 1 ? "check" : "checks"}`,
+          },
+        });
+        if (count > 0) {
+          bucketEl.createSpan({ cls: "decisions-hist-count", text: String(count) });
+        }
+        const stackEl = bucketEl.createDiv({ cls: "decisions-hist-bar-stack" });
+        stackEl.style.height =
+          count === 0 ? "0%" : `${Math.max(14, Math.round((count / maxBucket) * 100))}%`;
+        stackRefs.push({ stackEl, items: bucket.items });
+      }
+
+      const paintBars = (pctVal: number): void => {
+        const thr = pctVal / 100;
+        for (const { stackEl, items } of stackRefs) {
+          stackEl.empty();
+          if (items.length === 0) continue;
+          if (!fieldInfo) {
+            const above = items.filter((p) => p.rawConf >= thr).length;
+            const below = items.length - above;
+            if (below > 0) {
+              const seg = stackEl.createDiv({ cls: "decisions-hist-seg is-below" });
+              seg.style.height = `${(below / items.length) * 100}%`;
+              seg.style.background =
+                this.triageMode === "write_flags"
+                  ? "var(--color-orange)"
+                  : this.triageMode === "apply_best_guess"
+                    ? "var(--interactive-accent)"
+                    : "var(--text-muted)";
+            }
+            if (above > 0) {
+              const seg = stackEl.createDiv({ cls: "decisions-hist-seg" });
+              seg.style.height = `${(above / items.length) * 100}%`;
+              seg.style.background = "var(--color-green)";
+            }
+            continue;
+          }
+          for (const val of colorValues) {
+            const group = items.filter((p) =>
+              isRisk ? true : p.valueStr === val
+            );
+            if (isRisk && val === "false") continue;
+            if (group.length === 0) continue;
+            const color = getValueColorVar(val, colorValues, isRisk);
+            const above = group.filter((p) => p.rawConf >= thr).length;
+            const below = group.length - above;
+            if (below > 0) {
+              const seg = stackEl.createDiv({ cls: "decisions-hist-seg is-below" });
+              seg.style.height = `${(below / items.length) * 100}%`;
+              seg.style.background = isRisk ? "var(--color-blue)" : color;
+              seg.style.opacity =
+                this.triageMode === "apply_best_guess" ? "0.62" : "0.3";
+            }
+            if (above > 0) {
+              const seg = stackEl.createDiv({ cls: "decisions-hist-seg" });
+              seg.style.height = `${(above / items.length) * 100}%`;
+              seg.style.background = isRisk ? "var(--color-red)" : color;
+            }
+          }
+        }
+      };
+
+      const savedLine = plotEl.createDiv({ cls: "decisions-hist-saved-line" });
+      savedLine.style.left = `${savedPos}%`;
+      if (isModified) {
+        const savedTag = savedLine.createSpan({
+          cls: "decisions-hist-saved-tag",
+          text: `saved ${savedPct}%`,
+        });
+        if (savedPos > 74) {
+          savedTag.style.right = "4px";
+        } else {
+          savedTag.style.left = "4px";
+        }
+      }
+
+      const cutLine = plotEl.createDiv({ cls: "decisions-hist-cutoff" });
+      cutLine.createDiv({ cls: "decisions-hist-cutoff-line" });
+      const cutTag = cutLine.createSpan({
+        cls: "decisions-hist-cutoff-tag",
+        text: `${currentPct}%`,
+      });
+
+      const previewFn = (pctVal: number): void => {
+        const pos = cutPosFor(pctVal);
+        cutLine.style.left = `${pos}%`;
+        shadeEl.style.width = `${pos}%`;
+        cutTag.setText(`${pctVal}%`);
+        plotEl.setAttr("aria-valuenow", String(pctVal));
+        updateSpatial(pctVal);
+        paintBars(pctVal);
+        updateDeltaText(pctVal);
+      };
+      previewFn(currentPct);
+      bindPlotDragAndKeys(plotEl, previewFn);
+
+      const axisEl = histCard.createDiv({ cls: "decisions-hist-axis" });
+      const axisLabels = isRisk
+        ? ["0%", "20%", "40%", "60%", "80%", "100%"]
+        : ["50%", "60%", "70%", "80%", "90%", "100%"];
+      for (const lbl of axisLabels) {
+        axisEl.createSpan({ text: lbl });
+      }
+      const axisCaption = histCard.createDiv({ cls: "decisions-hist-axis-caption" });
+      axisCaption.createSpan({ text: isRisk ? "← Less likely" : "← Less confident" });
+      axisCaption.createSpan({ text: isRisk ? "More likely →" : "More confident →" });
+    }
+
+    // Action row when threshold differs from saved: Reset (far left) · Delta summary · Save X% to ruleset (far right)
+    if (isModified) {
+      const actionRow = histCard.createDiv({ cls: "decisions-hist-actions" });
+      const resetBtn = actionRow.createEl("button", {
+        text: "Reset",
+        cls: "decisions-btn-ghost",
+        attr: { type: "button" },
+      });
+      resetBtn.addEventListener("click", () => {
+        if (fieldInfo) {
+          this.fieldThresholdOverrides.delete(targetFieldKey);
+        } else {
+          this.thresholdOverrides.delete(targetRulesetId);
+        }
+        this.page = 0;
+        this.render();
+      });
+
+      const deltaWrap = actionRow.createDiv({ cls: "decisions-delta-summary" });
+      deltaElRef.el = deltaWrap;
+      updateDeltaText(currentPct);
+
+      const saveBtn = actionRow.createEl("button", {
+        text: `Save ${currentPct}% to ruleset`,
+        cls: "mod-cta",
+        attr: { type: "button" },
+      });
+      saveBtn.addEventListener("click", async () => {
+        saveBtn.disabled = true;
+        const ok = await this.saveThresholdChange(
+          targetRulesetId,
+          currentPct / 100,
+          fieldInfo ? "field" : "ruleset",
+          fieldInfo ? targetFieldKey : targetRulesetId,
+          fieldInfo
+            ? {
+                name: fieldInfo.field,
+                key: fieldInfo.isFlagAbove ? "flag_above" : "threshold",
+              }
+            : undefined
+        );
+        if (ok) {
+          this.render();
+        } else {
+          saveBtn.disabled = false;
+        }
+      });
+    }
+
+    // Uncertain fields row inside Step 1 directly below the chart
+    const triageRow = section.createDiv({ cls: "decisions-triage-inline-row" });
+    const triageLabelWrap = triageRow.createDiv({ cls: "decisions-triage-label-wrap" });
+    const triageLabelEl = triageLabelWrap.createEl("label", {
+      text: "Uncertain fields",
+      attr: { for: "decisions-bulk-triage-select" },
+    });
+    triageLabelEl.addClass("decisions-triage-label");
+    triageLabelWrap.createSpan({
+      cls: "decisions-preview-meta",
+      text: getTriageModeDesc(this.triageMode),
+    });
+    const triageSelect = triageRow.createEl("select", {
+      cls: "dropdown decisions-triage-select",
+      attr: { id: "decisions-bulk-triage-select" },
+    });
+    for (const optDef of TRIAGE_MODE_OPTIONS) {
+      const opt = triageSelect.createEl("option", {
+        value: optDef.value,
+        text: optDef.label,
+      });
+      if (optDef.value === this.triageMode) {
+        opt.selected = true;
+      }
+    }
+    triageSelect.addEventListener("change", () => {
+      this.triageMode = triageSelect.value as TriageMode;
+      this.page = 0;
+      this.render();
+    });
+  }
+
+  private renderStep2OverviewSection(
+    container: HTMLElement,
+    overviews: BulkFieldOverview[]
+  ): void {
+    const multiRuleset = new Set(overviews.map((o) => o.rulesetId)).size > 1;
+    const section = container.createDiv({
+      cls: "decisions-preview-section decisions-proposed-box",
+    });
+
+    const header = section.createDiv({ cls: "decisions-step-header is-box-header" });
+    const titleGroup = header.createDiv({ cls: "decisions-step-title-group" });
+    titleGroup.createSpan({
+      cls: "decisions-step-badge",
+      text: "2 · Proposed values",
+    });
+    titleGroup.createSpan({
+      cls: "decisions-preview-meta",
+      text: "Click any row to adjust its cutoff in Step 1",
+    });
+    header.createSpan({
+      cls: "decisions-preview-meta",
+      text: "All bars scaled 0–100%",
+    });
+
+    const colHead = section.createDiv({ cls: "decisions-overview-head" });
+    colHead.createSpan({ text: "Property" });
+    colHead.createSpan({ text: "Notes filled" });
+    colHead.createSpan({ text: "Values chosen" });
+
+    const body = section.createDiv({ cls: "decisions-overview-body" });
+    for (const ov of overviews.slice(0, 12)) {
+      const fieldKey = ov.key;
+      const targetKey = `field::${fieldKey}`;
+      const info = this.savedFieldThresholds.get(fieldKey);
+      const isSelected =
+        this.selectedThresholdTarget === targetKey ||
+        (!ov.isFlagAbove &&
+          !ov.hasCustomThreshold &&
+          this.selectedThresholdTarget === `ruleset::${ov.rulesetId}`);
+      const isMod = this.isFieldThresholdModified(fieldKey);
+      const effPct = Math.round(this.getEffectiveFieldThreshold(fieldKey) * 100);
+
+      const row = body.createDiv({
+        cls: `decisions-overview-row${isSelected ? " is-selected" : ""}`,
+        attr: {
+          role: "button",
+          tabindex: "0",
+          "aria-label": `Select ${ov.field} to adjust its threshold in Step 1`,
+        },
+      });
+      const activateRow = (): void => {
+        if (this.savedFieldThresholds.has(fieldKey)) {
+          this.selectedThresholdTarget = targetKey;
+          this.render();
+        }
+      };
+      row.addEventListener("click", activateRow);
+      row.addEventListener("keydown", (evt) => {
+        if (evt.key === "Enter" || evt.key === " ") {
+          evt.preventDefault();
+          activateRow();
+        }
+      });
+
+      // Column 1: Property + min X% pill + default/custom/risk role
+      const propCol = row.createDiv({ cls: "decisions-overview-col-prop" });
+      const propLeft = propCol.createDiv({ cls: "decisions-dist-card-title-group" });
+      propLeft.createEl("code", {
+        text: multiRuleset ? `${ov.rulesetId} · ${ov.field}` : ov.field,
+      });
+      if (info) {
+        propLeft.createSpan({
+          cls: `decisions-min-pill${isMod ? " is-modified" : isSelected ? " is-selected" : ""}`,
+          text: ov.isFlagAbove ? `risk ≥${effPct}%` : `min ${effPct}%`,
+        });
+      }
+      propCol.createSpan({
+        cls: "decisions-overview-role",
+        text: ov.isFlagAbove ? "risk" : ov.hasCustomThreshold ? "custom" : "default",
+      });
+
+      // Column 2: Notes filled (0–100% coverage bar)
+      const covCol = row.createDiv({ cls: "decisions-overview-col-stack" });
+      const covTrack = covCol.createDiv({ cls: "decisions-overview-cov-track" });
+      const confidentPct =
+        ov.eligibleCount > 0 ? (ov.confidentCount / ov.eligibleCount) * 100 : 0;
+      const guessPct =
+        ov.eligibleCount > 0 ? (ov.bestGuessCount / ov.eligibleCount) * 100 : 0;
+      if (confidentPct > 0) {
+        const covFill = covTrack.createDiv({ cls: "decisions-overview-cov-fill" });
+        covFill.style.width = `${confidentPct}%`;
+      }
+      if (guessPct > 0) {
+        const guessFill = covTrack.createDiv({ cls: "decisions-overview-cov-guess" });
+        guessFill.style.width = `${guessPct}%`;
+      }
+      const covMeta = covCol.createDiv({ cls: "decisions-overview-meta" });
+      const countSpan = covMeta.createSpan();
+      countSpan.createEl("strong", { text: `${ov.writtenCount} of ${ov.eligibleCount}` });
+      countSpan.appendText(` (${ov.coveragePct}%)`);
+
+      const noteParts: string[] = [];
+      if (ov.alreadyFilledCount > 0) {
+        noteParts.push(`${ov.alreadyFilledCount} already filled`);
+      }
+      if (ov.bestGuessCount > 0) {
+        noteParts.push(`${ov.bestGuessCount} best guess`);
+      } else if (ov.belowCount > 0) {
+        noteParts.push(
+          this.triageMode === "write_flags" && ov.flaggedCount > 0
+            ? `${ov.flaggedCount} flagged`
+            : `${ov.belowCount} skipped`
+        );
+      }
+      if (noteParts.length > 0) {
+        covMeta.createSpan({ text: noteParts.join(" · ") });
+      }
+
+      // Column 3: Values chosen (true 0–100% proportional segmented bar + breakdown)
+      const mixCol = row.createDiv({ cls: "decisions-overview-col-stack" });
+      const colorValues = ov.isFlagAbove
+        ? ["true", "false"]
+        : ov.distinctProposedValues.length > 0
+          ? ov.distinctProposedValues
+          : ov.appliedEntries.map((e) => e.label);
+
+      if (ov.appliedEntries.length === 0) {
+        mixCol.createDiv({ cls: "decisions-overview-seg-empty" });
+        mixCol.createDiv({
+          cls: "decisions-overview-mix is-empty",
+          text: `None written at ${ov.isFlagAbove ? `risk ≥${effPct}%` : `min ${effPct}%`}`,
+        });
+      } else {
+        const segTrack = mixCol.createDiv({ cls: "decisions-overview-seg-track" });
+        for (const entry of ov.appliedEntries) {
+          const seg = segTrack.createDiv({
+            cls: "decisions-overview-seg-fill",
+            attr: {
+              "aria-label": `${entry.label}: ${entry.count} of ${ov.writtenCount} written (${entry.pct}%)`,
+              title: `${entry.label}: ${entry.count} of ${ov.writtenCount} written (${entry.pct}%)`,
+            },
+          });
+          seg.style.width = `${entry.exactPct}%`;
+          seg.style.background = getValueColorVar(entry.label, colorValues, ov.isFlagAbove);
+        }
+
+        const mixRow = mixCol.createDiv({ cls: "decisions-overview-mix" });
+        for (const entry of ov.appliedEntries.slice(0, 5)) {
+          const chip = mixRow.createSpan({ cls: "decisions-overview-mix-item" });
+          const sw = chip.createSpan({ cls: "decisions-val-swatch" });
+          sw.style.background = getValueColorVar(entry.label, colorValues, ov.isFlagAbove);
+          chip.createSpan({
+            cls: "decisions-overview-mix-val",
+            text: ov.isFlagAbove ? (entry.label === "true" ? "Risk" : "Clear") : entry.label,
+          });
+          chip.createSpan({
+            cls: "decisions-overview-mix-pct",
+            text: `(${entry.pct}%)`,
+          });
+        }
+        if (ov.appliedEntries.length > 5) {
+          mixRow.createSpan({
+            cls: "decisions-overview-mix-pct",
+            text: `+${ov.appliedEntries.length - 5} more`,
+          });
+        }
+      }
+    }
+
+    if (overviews.length > 12) {
+      section.createDiv({
+        cls: "decisions-preview-meta decisions-overview-overflow",
+        text: `+ ${overviews.length - 12} more properties (export report for full list).`,
+      });
+    }
+  }
+
+  private selectActiveItem(item: DryRunFileItem): void {
+    this.activePath = item.path;
+    for (const [path, el] of this.rowEls.entries()) {
+      el.toggleClass("is-active", path === item.path);
+    }
+    this.contentEl.querySelectorAll(".decisions-swim-dot").forEach((dot) => {
+      dot.classList.toggle("is-inspected", dot.getAttribute("data-note-path") === item.path);
+    });
+    this.renderNotePreviewPane(item);
+  }
+
+  private renderNotePreviewPane(item: DryRunFileItem | null): void {
+    const pane = this.previewPaneEl;
+    if (!pane) return;
+    pane.empty();
+
+    if (!item) {
+      pane.createDiv({
+        cls: "decisions-preview-meta",
+        text: "Select a note on the right to preview its changes and content.",
+      });
+      return;
+    }
+
+    const adjustedItem = this.getAdjustedItem(item);
+
+    // Header + Open note button
+    const header = pane.createDiv({ cls: "decisions-note-pane-header" });
+    header.createEl("code", { text: item.path });
+    const openBtn = header.createEl("button", {
+      text: "Open note",
+      attr: { type: "button" },
+    });
+    openBtn.addEventListener("click", () => {
+      void this.app.workspace.openLinkText(item.path, "", true);
+    });
+
+    // AI breakdown (with inline "Use guess" checkboxes for uncertain fields)
+    const regatedPlans = this.getReGatedPlans(item);
+    const guessSet = this.getGuessSet(item.path);
+    const evalPairs: Array<{
+      rulesetId: string;
+      regEv: FieldEvaluation;
+      ev: FieldEvaluation;
+    }> = [];
+    for (let pIdx = 0; pIdx < adjustedItem.plans.length; pIdx += 1) {
+      const regPlan = regatedPlans[pIdx];
+      const adjPlan = adjustedItem.plans[pIdx];
+      for (let eIdx = 0; eIdx < adjPlan.fieldEvaluations.length; eIdx += 1) {
+        evalPairs.push({
+          rulesetId: adjPlan.rulesetId,
+          regEv: regPlan.fieldEvaluations[eIdx],
+          ev: adjPlan.fieldEvaluations[eIdx],
+        });
+      }
+    }
+    if (evalPairs.length > 0) {
+      const evalSection = pane.createDiv({ cls: "decisions-pane-section" });
+      evalSection.createDiv({
+        cls: "decisions-pane-section-title",
+        text: "AI breakdown",
+      });
+      const evalList = evalSection.createDiv({ cls: "decisions-pane-eval-list" });
+      for (const { rulesetId, regEv, ev } of evalPairs) {
+        const fieldKey = makeOverwriteKey(rulesetId, regEv.field);
+        const fieldInfo = this.savedFieldThresholds.get(fieldKey);
+        const isRisk = fieldInfo?.isFlagAbove === true;
+        const isMod = this.isFieldThresholdModified(fieldKey);
+        const isInlineOpen = this.editingInlineFieldKey === fieldKey;
+
+        const itemWrap = evalList.createDiv({ cls: "decisions-pane-eval-item" });
+        const evalRow = itemWrap.createDiv({ cls: "decisions-pane-eval-row-inner" });
+        evalRow.createEl("code", { text: ev.field });
+        let valueText = formatFieldChangeLabel(ev);
+        if (ev.status === "triage" && !ev.appliedBestGuess) {
+          valueText = `${valueText} (not written)`;
+        }
+
+        const guessSelectable =
+          this.triageMode !== "apply_best_guess" &&
+          isGuessSelectableEvaluation(regEv);
+        if (guessSelectable) {
+          const cbLabel = evalRow.createEl("label", {
+            cls: "decisions-pane-guess-cb",
+            attr: { "aria-label": "Use this AI guess for this note" },
+          });
+          const cb = cbLabel.createEl("input", { type: "checkbox" });
+          cb.checked = guessSet.has(fieldKey);
+          cb.addEventListener("change", () => {
+            if (cb.checked) {
+              guessSet.add(fieldKey);
+              this.selectedPaths.add(item.path);
+            } else {
+              guessSet.delete(fieldKey);
+            }
+            this.render();
+          });
+          cbLabel.createSpan({ text: valueText });
+        } else {
+          evalRow.createSpan({ cls: "decisions-pane-eval-value", text: valueText });
+        }
+
+        evalRow.createSpan({
+          cls: "decisions-pane-eval-conf",
+          text: `${Math.round(ev.probabilityOrConfidence * 100)}%`,
+        });
+
+        if (fieldInfo) {
+          const thrPct = Math.round(ev.thresholdUsed * 100);
+          const pillTip = isRisk
+            ? "Risk alert threshold (flag_above) — click to adjust"
+            : fieldInfo.hasCustomThreshold
+              ? "Custom threshold — click to adjust"
+              : "Using ruleset default — click to adjust or override";
+          const minPill = evalRow.createEl("button", {
+            cls: `decisions-min-pill${isMod ? " is-modified" : isInlineOpen ? " is-selected" : ""}`,
+            text: isRisk ? `risk ≥${thrPct}%` : `min ${thrPct}%`,
+            attr: { type: "button", "aria-label": pillTip },
+          });
+          minPill.addEventListener("click", () => {
+            this.editingInlineFieldKey = isInlineOpen ? null : fieldKey;
+            this.selectedThresholdTarget = `field::${fieldKey}`;
+            this.render();
+          });
+        }
+
+        const badge = getPaneBadgeInfo(ev);
+        evalRow.createSpan({
+          cls: badge.cls,
+          text: badge.label,
+          attr: { "aria-label": badge.tooltip },
+        });
+
+        if (isInlineOpen && fieldInfo) {
+          const minPct = isRisk ? 5 : 50;
+          const maxPct = isRisk ? 95 : 99;
+          const curPct = Math.round(this.getEffectiveFieldThreshold(fieldKey) * 100);
+          const inlineBar = itemWrap.createDiv({ cls: "decisions-inline-threshold" });
+          inlineBar.createSpan({
+            cls: "decisions-preview-meta",
+            text: isRisk ? `Alert threshold for ${ev.field}:` : `Min for ${ev.field}:`,
+          });
+          const slider = inlineBar.createEl("input", {
+            type: "range",
+            cls: "decisions-threshold-slider",
+            attr: {
+              min: String(minPct),
+              max: String(maxPct),
+              step: "1",
+              value: String(Math.min(maxPct, Math.max(minPct, curPct))),
+            },
+          });
+          const inlineReadout = inlineBar.createSpan({
+            cls: "decisions-threshold-readout",
+            text: `${curPct}%`,
+          });
+          slider.addEventListener("input", () => {
+            inlineReadout.setText(`${slider.value}%`);
+          });
+          slider.addEventListener("change", () => {
+            const nextPct = Number.parseInt(slider.value, 10);
+            const base =
+              !isRisk && !fieldInfo.hasCustomThreshold
+                ? this.thresholdOverrides.get(rulesetId) ?? fieldInfo.value
+                : fieldInfo.value;
+            if (nextPct === Math.round(base * 100)) {
+              this.fieldThresholdOverrides.delete(fieldKey);
+            } else {
+              this.fieldThresholdOverrides.set(fieldKey, nextPct / 100);
+            }
+            this.page = 0;
+            this.render();
+          });
+
+          if (isMod) {
+            const inlineActions = inlineBar.createDiv({
+              cls: "decisions-inline-threshold-actions",
+            });
+            const resetBtn = inlineActions.createEl("button", {
+              text: "Reset",
+              cls: "decisions-btn-ghost",
+              attr: { type: "button" },
+            });
+            resetBtn.addEventListener("click", () => {
+              this.fieldThresholdOverrides.delete(fieldKey);
+              this.page = 0;
+              this.render();
+            });
+            const saveBtn = inlineActions.createEl("button", {
+              text: `Save ${curPct}% to ruleset`,
+              cls: "mod-cta",
+              attr: { type: "button" },
+            });
+            saveBtn.addEventListener("click", async () => {
+              saveBtn.disabled = true;
+              const ok = await this.saveThresholdChange(
+                rulesetId,
+                curPct / 100,
+                "field",
+                fieldKey,
+                {
+                  name: fieldInfo.field,
+                  key: isRisk ? "flag_above" : "threshold",
+                }
+              );
+              if (ok) {
+                this.render();
+              } else {
+                saveBtn.disabled = false;
+              }
+            });
+          }
+        }
+      }
+    }
+
+    // Live property diff
+    const diffSection = pane.createDiv({ cls: "decisions-pane-section" });
+    diffSection.createDiv({
+      cls: "decisions-pane-section-title",
+      text: "Proposed property changes",
+    });
+    const diffLines = buildFrontmatterDiff(
+      item.frontmatterSnapshot,
+      adjustedItem.plans
+    );
+    const block = diffSection.createDiv({ cls: "decisions-diff-block is-pane" });
+    if (diffLines.length === 0) {
+      block.createDiv({
+        cls: "decisions-diff-line",
+        text: "  (no property changes)",
+      });
+    } else {
+      for (const dl of diffLines) {
+        const prefix = dl.kind === "add" ? "+ " : dl.kind === "remove" ? "- " : "  ";
+        const cls =
+          dl.kind === "add"
+            ? "decisions-diff-line is-add"
+            : dl.kind === "remove"
+              ? "decisions-diff-line is-remove"
+              : "decisions-diff-line";
+        block.createDiv({ cls, text: `${prefix}${dl.text}` });
+      }
+    }
+
+    // Note body preview (what the AI read)
+    const contentSection = pane.createDiv({ cls: "decisions-pane-section" });
+    contentSection.createDiv({
+      cls: "decisions-pane-section-title",
+      text: "Note content (what the AI read)",
+    });
+    const bodyEl = contentSection.createEl("pre", { cls: "decisions-note-content" });
+    const cached = this.contentCache.get(item.path);
+    if (cached !== undefined) {
+      bodyEl.setText(cached.length > 0 ? cached : "(empty note body)");
+      return;
+    }
+
+    bodyEl.setText("Loading note content…");
+    const targetPath = item.path;
+    void this.app.vault
+      .cachedRead(item.file)
+      .then((raw) => {
+        const stripped = stripFrontmatter(raw).trim();
+        this.contentCache.set(targetPath, stripped);
+        if (this.activePath === targetPath && this.previewPaneEl === pane) {
+          bodyEl.setText(stripped.length > 0 ? stripped : "(empty note body)");
+        }
+      })
+      .catch((err) => {
+        if (this.activePath === targetPath && this.previewPaneEl === pane) {
+          const msg = err instanceof Error ? err.message : String(err);
+          bodyEl.setText(`Could not read note: ${msg}`);
+        }
+      });
+  }
+
   private renderFileRow(container: HTMLElement, item: DryRunFileItem): void {
-    const row = container.createDiv({ cls: "decisions-file-row" });
+    const row = container.createDiv({
+      cls: `decisions-file-row is-clickable${item.path === this.activePath ? " is-active" : ""}`,
+    });
+    this.rowEls.set(item.path, row);
+    row.addEventListener("click", () => {
+      this.selectActiveItem(item);
+    });
+
     const header = row.createDiv({ cls: "decisions-file-row-header" });
 
     const checkbox = header.createEl("input", { type: "checkbox" });
     checkbox.checked = this.selectedPaths.has(item.path);
+    checkbox.addEventListener("click", (evt) => evt.stopPropagation());
     checkbox.addEventListener("change", () => {
       if (checkbox.checked) {
         this.selectedPaths.add(item.path);
@@ -675,12 +2644,6 @@ export class BulkReviewModal extends Modal {
         this.selectedPaths.delete(item.path);
       }
       this.render();
-    });
-
-    const isExpanded = this.expandedPaths.has(item.path);
-    const toggleBtn = header.createEl("button", {
-      cls: "decisions-expand-btn",
-      text: isExpanded ? "▾" : "▸",
     });
 
     header.createSpan({
@@ -691,8 +2654,10 @@ export class BulkReviewModal extends Modal {
     const overwriteSet = this.getOverwriteSet(item.path);
     const adjustedItem = this.getAdjustedItem(item);
     let adjustedFieldWrites = 0;
+    let hasTriageSuggestions = false;
     for (const p of adjustedItem.plans) {
       adjustedFieldWrites += Object.keys(p.fieldPatches).length;
+      if (p.triageSuggestions.length > 0) hasTriageSuggestions = true;
     }
 
     const deltaParts: string[] = [];
@@ -703,20 +2668,42 @@ export class BulkReviewModal extends Modal {
       deltaParts.push(`+${item.tagAddCount} tag${item.tagAddCount === 1 ? "" : "s"}`);
     }
     if (item.proposedOverwriteCount > 0 && this.result.existingMode === "respect_rules") {
-      deltaParts.push(`${item.proposedOverwriteCount} differs (kept)`);
+      deltaParts.push(`${item.proposedOverwriteCount} different (kept)`);
     }
+    let deltaTooltip: string | undefined;
     if (deltaParts.length === 0) {
-      deltaParts.push("stamp only");
+      if (hasTriageSuggestions) {
+        deltaParts.push("Review flag only");
+        deltaTooltip = "Only adds a review flag with suggestions and marks this note as checked";
+      } else {
+        deltaParts.push("Mark checked only");
+        deltaTooltip = "Marks this note as checked so it won't be re-checked unnecessarily";
+      }
     }
     header.createSpan({
       cls: "decisions-preview-meta",
       text: deltaParts.join(", "),
+      ...(deltaTooltip ? { attr: { "aria-label": deltaTooltip } } : {}),
     });
 
-    if (item.hasTriageOrRisk) {
+    if (this.hasActiveTriage(adjustedItem)) {
       header.createSpan({
         cls: "decisions-badge decisions-badge-triage",
-        text: "Triage / Risk",
+        text: "Needs review",
+        attr: {
+          "aria-label":
+            "One or more fields fell below your confidence threshold and will be logged in triage_suggestions",
+        },
+      });
+    }
+    if (this.hasActiveRisk(adjustedItem)) {
+      header.createSpan({
+        cls: "decisions-badge decisions-badge-risk",
+        text: "Risk alert",
+        attr: {
+          "aria-label":
+            "A sensitive-content check crossed its alert threshold and will write true with a flag",
+        },
       });
     }
 
@@ -736,6 +2723,7 @@ export class BulkReviewModal extends Modal {
 
       if (overwriteRows.length > 0) {
         const overwriteList = row.createDiv({ cls: "decisions-overwrite-list" });
+        overwriteList.addEventListener("click", (evt) => evt.stopPropagation());
         for (const { rulesetId, ev } of overwriteRows) {
           const key = makeOverwriteKey(rulesetId, ev.field);
           const label = overwriteList.createEl("label", {
@@ -770,52 +2758,13 @@ export class BulkReviewModal extends Modal {
         }
       }
     }
-
-    const diffHost = row.createDiv({ cls: "decisions-diff-host" });
-    const mountDiff = (): void => {
-      diffHost.empty();
-      const diffLines = buildFrontmatterDiff(
-        item.frontmatterSnapshot,
-        adjustedItem.plans
-      );
-      const block = diffHost.createDiv({ cls: "decisions-diff-block" });
-      if (diffLines.length === 0) {
-        block.createDiv({
-          cls: "decisions-diff-line",
-          text: "  (no frontmatter changes)",
-        });
-        return;
-      }
-      for (const dl of diffLines) {
-        const prefix = dl.kind === "add" ? "+ " : dl.kind === "remove" ? "- " : "  ";
-        const cls =
-          dl.kind === "add"
-            ? "decisions-diff-line is-add"
-            : dl.kind === "remove"
-              ? "decisions-diff-line is-remove"
-              : "decisions-diff-line";
-        block.createDiv({ cls, text: `${prefix}${dl.text}` });
-      }
-    };
-
-    if (isExpanded) {
-      mountDiff();
-    }
-
-    toggleBtn.addEventListener("click", () => {
-      if (this.expandedPaths.has(item.path)) {
-        this.expandedPaths.delete(item.path);
-        toggleBtn.setText("▸");
-        diffHost.empty();
-      } else {
-        this.expandedPaths.add(item.path);
-        toggleBtn.setText("▾");
-        mountDiff();
-      }
-    });
   }
 
   onClose(): void {
+    this.contentCache.clear();
+    this.rowEls.clear();
+    this.listEl = null;
+    this.previewPaneEl = null;
     this.contentEl.empty();
   }
 }

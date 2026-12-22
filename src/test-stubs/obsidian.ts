@@ -22,6 +22,33 @@ export class Plugin {
     return { setText: () => {} };
   }
   registerEvent(_ref: unknown): void {}
+  registerView(_type: string, _creator: unknown): void {}
+}
+
+export class WorkspaceLeaf {
+  view: unknown = null;
+}
+
+export abstract class ItemView {
+  app: unknown;
+  leaf: WorkspaceLeaf;
+  contentEl: Record<string, unknown> = {};
+  containerEl: Record<string, unknown> = {};
+  constructor(leaf: WorkspaceLeaf) {
+    this.leaf = leaf;
+  }
+  abstract getViewType(): string;
+  abstract getDisplayText(): string;
+  getIcon(): string {
+    return "document";
+  }
+  async onOpen(): Promise<void> {}
+  async onClose(): Promise<void> {}
+}
+
+export class TFolder {
+  path = "";
+  name = "";
 }
 
 export class PluginSettingTab {
@@ -105,3 +132,5 @@ export abstract class FuzzySuggestModal<T> extends Modal {
 export async function requestUrl(_params: unknown): Promise<{ status: number; text: string }> {
   return { status: 200, text: "{}" };
 }
+
+export function setIcon(_el: unknown, _iconId: string): void {}

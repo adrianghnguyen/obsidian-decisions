@@ -1,5 +1,6 @@
 import { TFile, type App } from "obsidian";
 import { DecisionsClient } from "../core/decisions-client";
+import { applyDefaultTriageModes } from "../core/diff";
 import {
   buildQuestionsForRuleset,
   evaluateRulesetResponse,
@@ -7,7 +8,10 @@ import {
 } from "../core/evaluator";
 import { evaluateRulesetEligibility, type FilterSkipReason } from "../core/filter";
 import { matchGlob } from "../core/glob";
-import { parseRulesetDocument } from "../core/ruleset-schema";
+import {
+  parseRulesetDocument,
+  updateRulesetThresholdInDocument,
+} from "../core/ruleset-schema";
 import {
   hasMatchingStamp,
   hashBody,
@@ -19,6 +23,7 @@ import type {
   EvaluationPlan,
   ExistingValueMode,
   RulesetConfig,
+  TriageMode,
 } from "../core/types";
 import { resolveApiKey, type DecisionsPluginSettings } from "./settings";
 import { createObsidianTransport } from "./transport";
@@ -43,7 +48,9 @@ export interface FileEvaluationResult {
   upToDateRulesets: string[];
   filteredRulesets: FilteredRulesetInfo[];
   existingMode: ExistingValueMode;
+  defaultTriageMode: TriageMode;
   fieldsFilter?: string[];
+  frontmatterSnapshot?: Record<string, unknown>;
   skippedReason?: "no_match" | "decisions_skip" | "filtered_out" | "up_to_date";
 }
 
@@ -83,6 +90,7 @@ export interface BulkDryRunProgress {
 export interface BulkDryRunResult {
   items: DryRunFileItem[];
   existingMode: ExistingValueMode;
+  defaultTriageMode: TriageMode;
   fieldsFilter?: string[];
   totalMatchedVaultFiles: number;
   remainingAfterCap: number;
@@ -185,6 +193,7 @@ export class DecisionsRunner {
     const existingMode: ExistingValueMode = options?.existingMode ?? "respect_rules";
     const fieldsSet = resolveFieldsFilterSet(options?.onlyField, options?.fieldsFilter);
     const fieldsFilter = fieldsSet ? Array.from(fieldsSet) : undefined;
+    const settings = this.getSettings();
 
     let config = options?.config;
     if (!config) {
@@ -194,6 +203,12 @@ export class DecisionsRunner {
       }
       config = loaded.config;
     }
+
+    const fallbackTriageMode: TriageMode =
+      (options?.rulesetId ? config.rulesets[options.rulesetId]?.triage_mode : undefined) ??
+      config.triage_mode ??
+      settings.defaultTriageMode ??
+      "skip_flags";
 
     let matched = this.matchRulesetsForPath(file.path, config);
     if (options?.rulesetId) {
@@ -208,6 +223,7 @@ export class DecisionsRunner {
         upToDateRulesets: [],
         filteredRulesets: [],
         existingMode,
+        defaultTriageMode: fallbackTriageMode,
         fieldsFilter,
         skippedReason: "no_match",
       };
@@ -226,6 +242,7 @@ export class DecisionsRunner {
         upToDateRulesets: [],
         filteredRulesets: [],
         existingMode,
+        defaultTriageMode: fallbackTriageMode,
         fieldsFilter,
         skippedReason: "decisions_skip",
       };
@@ -233,7 +250,7 @@ export class DecisionsRunner {
 
     const filteredRulesets: FilteredRulesetInfo[] = [];
     const eligibleMatched: Array<[string, RulesetConfig]> = [];
-    const rulesetPath = this.getSettings().rulesetPath;
+    const rulesetPath = settings.rulesetPath;
 
     for (const [id, ruleset] of matched) {
       if (!options?.ignoreFilters) {
@@ -264,6 +281,7 @@ export class DecisionsRunner {
         upToDateRulesets: [],
         filteredRulesets,
         existingMode,
+        defaultTriageMode: fallbackTriageMode,
         fieldsFilter,
         skippedReason: "filtered_out",
       };
@@ -297,12 +315,12 @@ export class DecisionsRunner {
         upToDateRulesets,
         filteredRulesets,
         existingMode,
+        defaultTriageMode: fallbackTriageMode,
         fieldsFilter,
         skippedReason: "up_to_date",
       };
     }
 
-    const settings = this.getSettings();
     const apiKey = resolveApiKey(this.app, settings.apiKeySecretId);
     if (!apiKey) {
       throw new Error(
@@ -328,6 +346,12 @@ export class DecisionsRunner {
         continue;
       }
 
+      const resolvedTriageMode: TriageMode =
+        ruleset.triage_mode ??
+        config.triage_mode ??
+        settings.defaultTriageMode ??
+        "skip_flags";
+
       this.log(`Evaluating ${rulesetId} on ${file.path} with model ${model}`);
       const response = await client.evaluate(bodyOnly, questions, model);
 
@@ -340,6 +364,7 @@ export class DecisionsRunner {
         bodyHash: ruleset.track_body_hash === false ? undefined : bodyHash,
         fieldsFilter,
         existingMode,
+        defaultTriageMode: resolvedTriageMode,
       });
 
       plans.push(plan);
@@ -352,7 +377,9 @@ export class DecisionsRunner {
       upToDateRulesets,
       filteredRulesets,
       existingMode,
+      defaultTriageMode: plans[0]?.defaultTriageMode ?? fallbackTriageMode,
       fieldsFilter,
+      frontmatterSnapshot: { ...frontmatter },
     };
   }
 
@@ -415,7 +442,7 @@ export class DecisionsRunner {
           summary.skippedUpToDate += 1;
           continue;
         }
-        await this.applyPlans(file, result.plans);
+        await this.applyPlans(file, applyDefaultTriageModes(result.plans));
         summary.processed += 1;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
@@ -562,6 +589,7 @@ export class DecisionsRunner {
     onlyField?: string;
     fieldsFilter?: string[];
     existingMode?: ExistingValueMode;
+    triageMode?: TriageMode;
     respectOptOut?: boolean;
     limit?: number;
     force?: boolean;
@@ -596,9 +624,17 @@ export class DecisionsRunner {
       return matched.length > 0;
     });
 
+    const defaultTriageMode: TriageMode =
+      options?.triageMode ??
+      (options?.rulesetId ? config.rulesets[options.rulesetId]?.triage_mode : undefined) ??
+      config.triage_mode ??
+      settings.defaultTriageMode ??
+      "skip_flags";
+
     const result: BulkDryRunResult = {
       items: [],
       existingMode,
+      defaultTriageMode,
       fieldsFilter,
       totalMatchedVaultFiles: matchedFiles.length,
       remainingAfterCap: 0,
@@ -792,5 +828,43 @@ export class DecisionsRunner {
     }
 
     return summary;
+  }
+
+  async updateRulesetThreshold(
+    rulesetId: string,
+    newThreshold: number,
+    field?: { name: string; key: "threshold" | "flag_above" }
+  ): Promise<{ saved: boolean; changed: boolean; error?: string }> {
+    const { rulesetPath } = this.getSettings();
+    const abstract = this.app.vault.getAbstractFileByPath(rulesetPath);
+    if (!(abstract instanceof TFile)) {
+      return {
+        saved: false,
+        changed: false,
+        error: `Ruleset file not found at "${rulesetPath}".`,
+      };
+    }
+
+    const content = await this.app.vault.read(abstract);
+    const result = updateRulesetThresholdInDocument(
+      content,
+      rulesetId,
+      newThreshold,
+      abstract.path,
+      field
+    );
+    if (result.errors.length > 0) {
+      return {
+        saved: false,
+        changed: false,
+        error: result.errors.join("; "),
+      };
+    }
+    if (!result.changed) {
+      return { saved: true, changed: false };
+    }
+
+    await this.app.vault.modify(abstract, result.updated);
+    return { saved: true, changed: true };
   }
 }

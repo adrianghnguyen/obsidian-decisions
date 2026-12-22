@@ -1,5 +1,6 @@
 import type { App } from "obsidian";
 import { DEFAULT_DECISIONS_MODEL } from "../core/decisions-client";
+import type { TriageMode } from "../core/types";
 
 export interface DecisionsPluginSettings {
   apiKeySecretId: string;
@@ -8,6 +9,7 @@ export interface DecisionsPluginSettings {
   cooldownSeconds: number;
   requireBulkApproval: boolean;
   defaultBulkBatchLimit: number;
+  defaultTriageMode: TriageMode;
   debugMode: boolean;
 }
 
@@ -17,7 +19,8 @@ export const DEFAULT_SETTINGS: DecisionsPluginSettings = {
   model: DEFAULT_DECISIONS_MODEL,
   cooldownSeconds: 45,
   requireBulkApproval: true,
-  defaultBulkBatchLimit: 50,
+  defaultBulkBatchLimit: 10,
+  defaultTriageMode: "skip_flags",
   debugMode: false,
 };
 
