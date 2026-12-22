@@ -8,7 +8,6 @@ export interface RulesetPanelActions {
   onForcePreviewActive: (rulesetId: string) => void;
   onOpenBulk: (rulesetId?: string) => void;
   onOpenRulesetNote: () => void;
-  onOpenBuilder?: () => void;
   onValidate: () => void;
   onOpenSettings: () => void;
 }
@@ -186,14 +185,6 @@ export function renderRulesetPanel(
 
   // Footer
   const footer = container.createDiv({ cls: "decisions-popover-footer" });
-
-  if (actions.onOpenBuilder) {
-    const editBtn = footer.createEl("button", { text: "Edit rules" });
-    editBtn.addEventListener("click", () => {
-      closePanel();
-      actions.onOpenBuilder?.();
-    });
-  }
 
   const openBtn = footer.createEl("button", { text: "Open ruleset" });
   openBtn.addEventListener("click", () => {

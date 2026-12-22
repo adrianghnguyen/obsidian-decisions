@@ -7,10 +7,6 @@ import {
   BulkRunConfigModal,
 } from "./plugin/bulk-modals";
 import { registerDecisionsCliHandlers } from "./plugin/cli-handlers";
-import {
-  DECISIONS_BUILDER_VIEW_TYPE,
-  DecisionsBuilderView,
-} from "./plugin/builder/builder-view";
 import { DecisionsPreviewModal } from "./plugin/preview-modal";
 import {
   RulesetPickerModal,
@@ -52,19 +48,6 @@ export default class DecisionsPlugin extends Plugin {
     });
 
     registerDecisionsCliHandlers(this);
-
-    this.registerView(
-      DECISIONS_BUILDER_VIEW_TYPE,
-      (leaf) => new DecisionsBuilderView(leaf, this)
-    );
-
-    this.addCommand({
-      id: "open-rule-builder",
-      name: "Open rule builder",
-      callback: () => {
-        void this.openRuleBuilder();
-      },
-    });
 
     // 3 focused commands (A5): full parity with desktop status-bar popover,
     // including mobile where no status bar exists.
@@ -332,9 +315,6 @@ export default class DecisionsPlugin extends Plugin {
       onOpenRulesetNote: () => {
         void this.openRulesetNote();
       },
-      onOpenBuilder: () => {
-        void this.openRuleBuilder();
-      },
       onValidate: () => {
         void this.validateRulesetsNotice();
       },
@@ -376,17 +356,6 @@ export default class DecisionsPlugin extends Plugin {
   private async openRulesetPickerModal(): Promise<void> {
     const state = await this.buildPanelState();
     new RulesetPickerModal(this.app, state, this.buildPanelActions()).open();
-  }
-
-  async openRuleBuilder(): Promise<void> {
-    const existing = this.app.workspace.getLeavesOfType(DECISIONS_BUILDER_VIEW_TYPE);
-    if (existing.length > 0) {
-      await this.app.workspace.revealLeaf(existing[0]);
-      return;
-    }
-    const leaf = this.app.workspace.getLeaf("tab");
-    await leaf.setViewState({ type: DECISIONS_BUILDER_VIEW_TYPE, active: true });
-    await this.app.workspace.revealLeaf(leaf);
   }
 
   private async openRulesetNote(): Promise<void> {
