@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## 0.8.1
+
+Stable release promoting `0.8.1-beta.1`: inline **Randomize** sample toggle inside the **Sample size** row of the **Bulk classify** setup modal.
+
+- Moved the **Randomize** toggle and clickable label inline into the **Sample size** `Setting` row when running a capped dry run, with the shuffle explanation in the toggle tooltip and row description.
+- Added responsive flex-wrap styling (`.decisions-sample-size-control`, `.decisions-inline-toggle`, `.decisions-inline-toggle-label`) in `styles.css`.
+
 ## 0.8.1-beta.1
 
 Moved the **Randomize sample** toggle inline into the **Sample size** row in the **Bulk classify** setup modal.
