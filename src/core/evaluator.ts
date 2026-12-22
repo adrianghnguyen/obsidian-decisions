@@ -9,6 +9,7 @@ import type {
   FieldRule,
   RulesetConfig,
   TagEvaluation,
+  TriageMode,
 } from "./types";
 
 export const DEFAULT_AUTO_APPLY_THRESHOLD = 0.85;
@@ -29,6 +30,7 @@ export interface EvaluateOptions {
   onlyField?: string;
   fieldsFilter?: string[];
   existingMode?: ExistingValueMode;
+  defaultTriageMode?: TriageMode;
 }
 
 export function resolveFieldsFilterSet(
@@ -266,6 +268,7 @@ function evaluateField(
       field: fieldName,
       type: rule.type,
       status: "missing_answer",
+      writeMode,
       existingValue,
       wouldChange: false,
       meetsThreshold: false,
@@ -280,12 +283,12 @@ function evaluateField(
   let thresholdUsed: number;
   let meetsThreshold: boolean;
   let detail: string;
-  let isFlagAbove = false;
+  const isFlagAbove = rule.type === "noul" && rule.flag_above !== undefined;
+  const hasCustomThreshold = !isFlagAbove && rule.threshold !== undefined;
   let baseTriageMessage: string | undefined;
 
   if (rule.type === "noul" && answer.type === "noul") {
     if (rule.flag_above !== undefined) {
-      isFlagAbove = true;
       const flagged = answer.noul >= rule.flag_above;
       proposedValue = flagged;
       probabilityOrConfidence = answer.noul;
@@ -328,6 +331,9 @@ function evaluateField(
       field: fieldName,
       type: rule.type,
       status: "missing_answer",
+      writeMode,
+      ...(isFlagAbove ? { isFlagAbove: true } : {}),
+      ...(hasCustomThreshold ? { hasCustomThreshold: true } : {}),
       existingValue,
       wouldChange: false,
       meetsThreshold: false,
@@ -339,6 +345,11 @@ function evaluateField(
 
   const wouldChange = !valuesEqual(existingValue, proposedValue);
   const delta = computeScoreDelta(rule.type, existingValue, proposedValue);
+  const metaFlags = {
+    writeMode,
+    ...(isFlagAbove ? { isFlagAbove: true } : {}),
+    ...(hasCustomThreshold ? { hasCustomThreshold: true } : {}),
+  };
 
   if (writeMode === "fill_if_empty" && hasExisting) {
     if (existingMode === "respect_rules") {
@@ -346,6 +357,7 @@ function evaluateField(
         field: fieldName,
         type: rule.type,
         status: "skip_existing",
+        ...metaFlags,
         existingValue,
         proposedValue,
         wouldChange,
@@ -363,6 +375,7 @@ function evaluateField(
         field: fieldName,
         type: rule.type,
         status: "skip_existing",
+        ...metaFlags,
         existingValue,
         proposedValue,
         wouldChange: false,
@@ -379,6 +392,7 @@ function evaluateField(
         field: fieldName,
         type: "noul",
         status: meetsThreshold ? "risk_flagged" : "skip_existing",
+        ...metaFlags,
         existingValue,
         proposedValue,
         wouldChange: true,
@@ -395,6 +409,7 @@ function evaluateField(
         field: fieldName,
         type: rule.type,
         status: "apply",
+        ...metaFlags,
         existingValue,
         proposedValue,
         wouldChange: true,
@@ -412,6 +427,7 @@ function evaluateField(
       field: fieldName,
       type: rule.type,
       status: "triage",
+      ...metaFlags,
       existingValue,
       proposedValue,
       wouldChange: true,
@@ -429,6 +445,7 @@ function evaluateField(
       field: fieldName,
       type: "noul",
       status: meetsThreshold ? "risk_flagged" : "apply",
+      ...metaFlags,
       existingValue,
       proposedValue,
       wouldChange,
@@ -444,6 +461,7 @@ function evaluateField(
     field: fieldName,
     type: rule.type,
     status: meetsThreshold ? "apply" : "triage",
+    ...metaFlags,
     existingValue,
     proposedValue,
     wouldChange,
@@ -467,6 +485,7 @@ export function evaluateRulesetResponse(options: EvaluateOptions): EvaluationPla
     onlyField,
     fieldsFilter,
     existingMode = "respect_rules",
+    defaultTriageMode,
   } = options;
   const allowedFields = resolveFieldsFilterSet(onlyField, fieldsFilter);
   const defaultThreshold = ruleset.auto_apply_threshold ?? DEFAULT_AUTO_APPLY_THRESHOLD;
@@ -572,6 +591,8 @@ export function evaluateRulesetResponse(options: EvaluateOptions): EvaluationPla
     proposedOverwrites,
     tagsToAdd,
     triageSuggestions,
+    ...(defaultTriageMode !== undefined ? { defaultTriageMode } : {}),
+    rulesetThreshold: defaultThreshold,
     nextDecisionsState,
     usageMetadata: response.usageMetadata,
   };

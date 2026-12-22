@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseRulesetDocument, parseRulesetYaml } from "../ruleset-schema";
+import {
+  parseRulesetDocument,
+  parseRulesetYaml,
+  updateRulesetThresholdInDocument,
+} from "../ruleset-schema";
 
 describe("parseRulesetYaml", () => {
   it("parses a valid multi-ruleset configuration", () => {
@@ -394,5 +398,275 @@ notes:
     expect(result.errors.some((e) => e.includes("duplicate global `exclude_where`"))).toBe(
       true
     );
+  });
+
+  it("parses valid root and per-ruleset triage_mode in YAML and Markdown", () => {
+    const yaml = `
+triage_mode: skip_flags
+rulesets:
+  a:
+    glob: "A/*.md"
+    version: 1
+    fields:
+      flag:
+        type: noul
+        instructions: "Check?"
+  b:
+    glob: "B/*.md"
+    version: 1
+    triage_mode: apply_best_guess
+    fields:
+      flag:
+        type: noul
+        instructions: "Check?"
+`;
+    const yamlRes = parseRulesetYaml(yaml);
+    expect(yamlRes.errors).toEqual([]);
+    expect(yamlRes.config?.triage_mode).toBe("skip_flags");
+    expect(yamlRes.config?.rulesets.a.triage_mode).toBeUndefined();
+    expect(yamlRes.config?.rulesets.b.triage_mode).toBe("apply_best_guess");
+
+    const md = `---
+triage_mode: write_flags
+---
+
+\`\`\`yaml
+daily:
+  glob: "Daily/*.md"
+  version: 1
+  triage_mode: skip_flags
+  fields:
+    flag:
+      type: noul
+      instructions: "Check?"
+\`\`\`
+`;
+    const mdRes = parseRulesetDocument(md, "decision-plugin.md");
+    expect(mdRes.errors).toEqual([]);
+    expect(mdRes.config?.triage_mode).toBe("write_flags");
+    expect(mdRes.config?.rulesets.daily.triage_mode).toBe("skip_flags");
+  });
+
+  it("rejects invalid triage_mode at root or per-ruleset", () => {
+    const yaml = `
+triage_mode: auto_ignore
+rulesets:
+  bad:
+    glob: "*.md"
+    version: 1
+    triage_mode: guess_everything
+    fields:
+      flag:
+        type: noul
+        instructions: "Check?"
+`;
+    const res = parseRulesetYaml(yaml);
+    expect(res.config).toBeNull();
+    expect(res.errors.some((e) => e.startsWith("triage_mode must be"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("rulesets.bad.triage_mode must be"))).toBe(
+      true
+    );
+  });
+
+  it("updates auto_apply_threshold surgically in Markdown and raw YAML while preserving prose and comments", () => {
+    const md = `---
+model: gemini-decision-2
+---
+
+# My Rules
+
+Keep this prose intact.
+
+\`\`\`yaml
+daily:
+  glob: "Daily/*.md"
+  version: 1
+  auto_apply_threshold: 0.75 # tuned earlier
+  fields:
+    rating:
+      type: score
+      instructions: "Rate day."
+      criteria:
+        - "1 - Bad"
+        - "2 - Good"
+\`\`\`
+
+\`\`\`yaml
+other:
+  glob: "Other/*.md"
+  version: 1
+  auto_apply_threshold: 0.9
+  fields:
+    flag:
+      type: noul
+      instructions: "Check?"
+\`\`\`
+`;
+
+    const updatedMd = updateRulesetThresholdInDocument(
+      md,
+      "daily",
+      0.65,
+      "decision-plugin.md"
+    );
+    expect(updatedMd.errors).toEqual([]);
+    expect(updatedMd.changed).toBe(true);
+    expect(updatedMd.updated).toContain("# My Rules\n\nKeep this prose intact.");
+    expect(updatedMd.updated).toContain("# tuned earlier");
+    expect(updatedMd.updated).toContain("auto_apply_threshold: 0.65");
+    expect(updatedMd.updated).toContain("auto_apply_threshold: 0.9");
+    expect(parseRulesetDocument(updatedMd.updated, "decision-plugin.md").config?.rulesets.daily.auto_apply_threshold).toBe(0.65);
+
+    // No-op when unchanged
+    const sameRes = updateRulesetThresholdInDocument(
+      updatedMd.updated,
+      "daily",
+      0.65,
+      "decision-plugin.md"
+    );
+    expect(sameRes.errors).toEqual([]);
+    expect(sameRes.changed).toBe(false);
+
+    // Raw YAML
+    const rawYaml = `rulesets:
+  daily:
+    glob: "Daily/*.md"
+    version: 1
+    auto_apply_threshold: 0.85
+    fields:
+      flag:
+        type: noul
+        instructions: "Check?"
+`;
+    const yamlRes = updateRulesetThresholdInDocument(rawYaml, "daily", 0.7, "decisions.yaml");
+    expect(yamlRes.errors).toEqual([]);
+    expect(yamlRes.changed).toBe(true);
+    expect(parseRulesetYaml(yamlRes.updated).config?.rulesets.daily.auto_apply_threshold).toBe(0.7);
+
+    // Missing ruleset returns error
+    const missingRes = updateRulesetThresholdInDocument(
+      rawYaml,
+      "nonexistent",
+      0.7,
+      "decisions.yaml"
+    );
+    expect(missingRes.changed).toBe(false);
+    expect(missingRes.errors[0]).toContain("not found");
+  });
+
+  it("updates per-field threshold and flag_above in Markdown and raw YAML while preserving comments", () => {
+    const md = `# Rules
+
+Intro prose.
+
+\`\`\`yaml
+daily:
+  glob: "Daily/*.md"
+  version: 1
+  auto_apply_threshold: 0.85
+  fields:
+    meditation:
+      type: noul
+      threshold: 0.9 # strict
+      instructions: "Meditated?"
+    contains_pii:
+      type: noul
+      flag_above: 0.15
+      instructions: "Contains PII?"
+\`\`\`
+`;
+
+    const updatedMed = updateRulesetThresholdInDocument(
+      md,
+      "daily",
+      0.62,
+      "decision-plugin.md",
+      { name: "meditation", key: "threshold" }
+    );
+    expect(updatedMed.errors).toEqual([]);
+    expect(updatedMed.changed).toBe(true);
+    expect(updatedMed.updated).toContain("Intro prose.");
+    expect(updatedMed.updated).toContain("# strict");
+    expect(updatedMed.updated).toContain("threshold: 0.62");
+    expect(updatedMed.updated).toContain("auto_apply_threshold: 0.85");
+
+    const updatedPii = updateRulesetThresholdInDocument(
+      updatedMed.updated,
+      "daily",
+      0.25,
+      "decision-plugin.md",
+      { name: "contains_pii", key: "flag_above" }
+    );
+    expect(updatedPii.errors).toEqual([]);
+    expect(updatedPii.changed).toBe(true);
+    expect(updatedPii.updated).toContain("flag_above: 0.25");
+
+    const parsed = parseRulesetDocument(updatedPii.updated, "decision-plugin.md").config;
+    expect(parsed?.rulesets.daily.fields.meditation.threshold).toBe(0.62);
+    expect(
+      (parsed?.rulesets.daily.fields.contains_pii as { flag_above?: number }).flag_above
+    ).toBe(0.25);
+
+    // Missing field error
+    const missingField = updateRulesetThresholdInDocument(
+      md,
+      "daily",
+      0.7,
+      "decision-plugin.md",
+      { name: "nope", key: "threshold" }
+    );
+    expect(missingField.changed).toBe(false);
+    expect(missingField.errors[0]).toContain("not found");
+  });
+
+  it("rejects empty-set date and numeric ranges (after === on_or_before, gt === lte)", () => {
+    const yamlText = `
+rulesets:
+  range-check:
+    glob: "Notes/*.md"
+    version: 1
+    where:
+      file-created:
+        after: "2026-01-01"
+        on_or_before: "2026-01-01"
+      mood:
+        gt: 5
+        lte: 5
+    fields:
+      flag:
+        type: noul
+        instructions: "Test?"
+`;
+    const res = parseRulesetYaml(yamlText);
+    expect(res.config).toBeNull();
+    expect(res.errors.some((e) => e.includes("file-created") && e.includes("contradictory"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("mood") && e.includes("contradictory"))).toBe(true);
+  });
+
+  it("handles preceding empty yaml blocks without skewing offsets in updateRulesetThresholdInDocument", () => {
+    const md = `# Rules
+
+\`\`\`yaml
+\`\`\`
+
+\`\`\`yaml
+daily:
+  glob: "Daily/*.md"
+  version: 1
+  auto_apply_threshold: 0.85
+  fields:
+    mood:
+      type: noul
+      instructions: "Good day?"
+\`\`\`
+`;
+    const res = updateRulesetThresholdInDocument(md, "daily", 0.75, "decision-plugin.md");
+    expect(res.errors).toEqual([]);
+    expect(res.changed).toBe(true);
+    expect(res.updated).toContain("```yaml\n```");
+    expect(res.updated).toContain("auto_apply_threshold: 0.75");
+    const parsed = parseRulesetDocument(res.updated, "decision-plugin.md");
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.config?.rulesets.daily.auto_apply_threshold).toBe(0.75);
   });
 });

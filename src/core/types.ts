@@ -1,5 +1,7 @@
 export type WriteMode = "fill_if_empty" | "update";
 
+export type TriageMode = "write_flags" | "skip_flags" | "apply_best_guess";
+
 export type ExistingValueMode =
   | "respect_rules"
   | "review_overwrites"
@@ -75,12 +77,14 @@ export interface RulesetConfig {
   version: number;
   track_body_hash?: boolean;
   auto_apply_threshold?: number;
+  triage_mode?: TriageMode;
   fields: Record<string, FieldRule>;
   tag_rules?: TagRulesConfig;
 }
 
 export interface DecisionsConfig {
   model?: string;
+  triage_mode?: TriageMode;
   exclude?: string[];
   where?: FilterClause;
   exclude_where?: FilterClause;
@@ -178,6 +182,11 @@ export interface FieldEvaluation {
   field: string;
   type: FieldRule["type"];
   status: FieldEvaluationStatus;
+  writeMode?: WriteMode;
+  isFlagAbove?: boolean;
+  hasCustomThreshold?: boolean;
+  triageSkipped?: boolean;
+  appliedBestGuess?: boolean;
   existingValue?: unknown;
   proposedValue?: unknown;
   wouldChange: boolean;
@@ -207,6 +216,8 @@ export interface EvaluationPlan {
   proposedOverwrites: Record<string, unknown>;
   tagsToAdd: string[];
   triageSuggestions: string[];
+  defaultTriageMode?: TriageMode;
+  rulesetThreshold?: number;
   nextDecisionsState?: string[];
   usageMetadata?: DecisionsUsageMetadata;
 }

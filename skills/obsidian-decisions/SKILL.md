@@ -25,6 +25,7 @@ daily-notes:
   glob: "Daily Notes/*.md"
   version: 1
   auto_apply_threshold: 0.85
+  triage_mode: write_flags        # optional: write_flags | skip_flags | apply_best_guess
   fields:
     primary_theme:
       type: choice
@@ -83,8 +84,12 @@ daily-notes:
    - Set `track_body_hash: false` on run-once workflows (e.g., `inbox-triage`).
    - **Never hand-edit hashes.** To force re-processing one note, remove its pill in Properties (or run Force re-classify). To opt a note out permanently, set `decisions_skip: true`.
 3. **Bump `version` on schema/rubric changes:** Whenever you change instructions, criteria, or add a field, increment `version` (e.g., `1` → `2`) so incremental catch-up knows which notes need re-evaluation.
-4. **Dry-run before bulk edits:** Test new/edited rulesets on one note with dry-run preview first, then run **Bulk classify / backfill** with a small cap (`20` or `50`). Capped batches resume cleanly via `decisions_state`.
-5. **Secrets stay in Keychain:** Never place API keys inside `data.json`, `decision-plugin.md`, or `.agents/`. The plugin reads the key from Obsidian Secret Storage (`app.secretStorage`, default ID `gemini-api-key`).
+4. **Control low-confidence triage noise (`triage_mode`):** Optional at root or per-ruleset (default: plugin setting `defaultTriageMode`, initially `skip_flags`).
+   - `skip_flags` — leave uncertain fields blank and omit `needs_triage` / `triage_suggestions` (default).
+   - `write_flags` — leave uncertain fields blank and write `needs_triage: true` + `triage_suggestions` when confidence falls below threshold.
+   - `apply_best_guess` — write the AI's top guess for empty uncertain (or `write_mode: update`) fields even though confidence is below threshold, omitting review flags. Never overwrites existing `fill_if_empty` values or suppresses asymmetric `flag_above` risk alerts.
+5. **Dry-run before bulk edits:** Test new/edited rulesets on one note with dry-run preview first, then run **Bulk classify / backfill** with a small cap (`20` or `50`). Capped batches resume cleanly via `decisions_state`.
+6. **Secrets stay in Keychain:** Never place API keys inside `data.json`, `decision-plugin.md`, or `.agents/`. The plugin reads the key from Obsidian Secret Storage (`app.secretStorage`, default ID `gemini-api-key`).
 
 ## Obsidian CLI Commands
 

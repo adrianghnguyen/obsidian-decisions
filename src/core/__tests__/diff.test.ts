@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyDefaultTriageModes,
   applyOverwriteSelections,
+  applyThresholdOverride,
+  applyTriageMode,
   buildFrontmatterDiff,
+  classifyDistributionEntry,
+  countEvaluationsMeetingThreshold,
   formatFieldChangeLabel,
+  isGuessSelectableEvaluation,
   makeOverwriteKey,
   renderBulkDryRunMarkdownReport,
+  sortFieldValueLabels,
   summarizeBulkDryRun,
+  summarizeBulkFieldOverviews,
   summarizeFieldEvaluations,
 } from "../diff";
 import type { EvaluationPlan } from "../types";
@@ -292,5 +300,562 @@ describe("diff helpers", () => {
       apply: 2,
       kept: 0,
     });
+  });
+
+  it("applies write_flags, skip_flags, and apply_best_guess while keeping risk alerts and existing fill_if_empty intact", () => {
+    const plan = makePlan({
+      fieldPatches: { rating: 5, contains_pii: true },
+      triageSuggestions: [
+        "exercise: false (p(true)=0.32, conf=0.68)",
+        "existing_note: work (0.55) vs personal (0.40)",
+        "contains_pii: flagged (p=0.22 >= 0.15)",
+      ],
+      fieldEvaluations: [
+        {
+          field: "rating",
+          type: "score",
+          status: "apply",
+          writeMode: "fill_if_empty",
+          proposedValue: 5,
+          wouldChange: true,
+          meetsThreshold: true,
+          probabilityOrConfidence: 0.89,
+          thresholdUsed: 0.75,
+        },
+        {
+          field: "exercise",
+          type: "noul",
+          status: "triage",
+          writeMode: "fill_if_empty",
+          proposedValue: false,
+          wouldChange: true,
+          meetsThreshold: false,
+          probabilityOrConfidence: 0.68,
+          thresholdUsed: 0.75,
+          triageMessage: "exercise: false (p(true)=0.32, conf=0.68)",
+        },
+        {
+          field: "existing_note",
+          type: "choice",
+          status: "triage",
+          writeMode: "fill_if_empty",
+          existingValue: "personal",
+          proposedValue: "work",
+          wouldChange: true,
+          meetsThreshold: false,
+          probabilityOrConfidence: 0.55,
+          thresholdUsed: 0.75,
+          triageMessage: "existing_note: work (0.55) vs personal (0.40)",
+        },
+        {
+          field: "contains_pii",
+          type: "noul",
+          status: "risk_flagged",
+          writeMode: "update",
+          proposedValue: true,
+          wouldChange: true,
+          meetsThreshold: true,
+          probabilityOrConfidence: 0.22,
+          thresholdUsed: 0.15,
+          triageMessage: "contains_pii: flagged (p=0.22 >= 0.15)",
+        },
+      ],
+    });
+
+    // write_flags returns plan untouched
+    expect(applyTriageMode([plan], "write_flags")[0]).toBe(plan);
+
+    // skip_flags strips low-conf messages, leaves fields blank, keeps risk alert
+    const [skipped] = applyTriageMode([plan], "skip_flags");
+    expect(skipped.fieldPatches).toEqual({ rating: 5, contains_pii: true });
+    expect(skipped.triageSuggestions).toEqual(["contains_pii: flagged (p=0.22 >= 0.15)"]);
+    expect(skipped.fieldEvaluations.find((e) => e.field === "exercise")?.triageSkipped).toBe(true);
+    const skippedStats = summarizeBulkDryRun([{ plans: [skipped] }]);
+    expect(skippedStats.filesWithTriage).toBe(0);
+    expect(skippedStats.filesWithRiskFlags).toBe(1);
+    expect(skippedStats.distributions.find((d) => d.field === "exercise")?.counts).toEqual([
+      { label: "(skipped)", count: 1 },
+    ]);
+
+    // apply_best_guess writes empty uncertain fields, protects existing fill_if_empty, keeps risk alert
+    const [guessed] = applyTriageMode([plan], "apply_best_guess");
+    expect(guessed.fieldPatches).toEqual({ rating: 5, contains_pii: true, exercise: false });
+    expect(guessed.triageSuggestions).toEqual(["contains_pii: flagged (p=0.22 >= 0.15)"]);
+    expect(guessed.fieldEvaluations.find((e) => e.field === "exercise")?.appliedBestGuess).toBe(true);
+    expect(guessed.fieldEvaluations.find((e) => e.field === "existing_note")?.triageSkipped).toBe(true);
+
+    const diffLines = buildFrontmatterDiff({ existing_note: "personal" }, [guessed]);
+    expect(diffLines).toContainEqual({ kind: "add", text: "exercise: false" });
+    expect(diffLines.some((l) => l.text.startsWith("existing_note:"))).toBe(false);
+
+    // applyDefaultTriageModes applies each plan's own defaultTriageMode
+    const [defaultApplied] = applyDefaultTriageModes([
+      { ...plan, defaultTriageMode: "skip_flags" },
+    ]);
+    expect(defaultApplied.triageSuggestions).toEqual([
+      "contains_pii: flagged (p=0.22 >= 0.15)",
+    ]);
+  });
+
+  it("sorts numeric distributions ascending and classifies display labels", () => {
+    const items = [
+      { score: 5 },
+      { score: 7 },
+      { score: 5 },
+      { score: 4 },
+      { score: 6 },
+    ].map((row) => ({
+      plans: [
+        makePlan({
+          fieldPatches: { rating: row.score },
+          fieldEvaluations: [
+            {
+              field: "rating",
+              type: "score",
+              status: "apply",
+              proposedValue: row.score,
+              wouldChange: true,
+              meetsThreshold: true,
+              probabilityOrConfidence: 0.9,
+              thresholdUsed: 0.75,
+            },
+          ],
+        }),
+      ],
+    }));
+
+    const stats = summarizeBulkDryRun(items);
+    expect(stats.distributions.find((d) => d.field === "rating")?.counts).toEqual([
+      { label: "4", count: 1 },
+      { label: "5", count: 2 },
+      { label: "6", count: 1 },
+      { label: "7", count: 1 },
+    ]);
+
+    expect(classifyDistributionEntry("(triage)")).toEqual({
+      displayLabel: "Needs review",
+      kind: "triage",
+    });
+    expect(classifyDistributionEntry("(skipped)")).toEqual({
+      displayLabel: "Skipped",
+      kind: "skip",
+    });
+    expect(classifyDistributionEntry("(risk: true)")).toEqual({
+      displayLabel: "Risk: true",
+      kind: "risk",
+    });
+    expect(classifyDistributionEntry("5")).toEqual({
+      displayLabel: "5",
+      kind: "value",
+    });
+  });
+
+  it("supports selective acceptedGuessKeys in skip_flags and write_flags modes", () => {
+    const plan = makePlan({
+      rulesetId: "daily",
+      fieldPatches: { rating: 5 },
+      triageSuggestions: [
+        "exercise: false (p=0.32)",
+        "meditation: false (p=0.39)",
+        "existing_note: work (0.55) vs personal (0.40)",
+      ],
+      fieldEvaluations: [
+        {
+          field: "exercise",
+          type: "noul",
+          status: "triage",
+          writeMode: "fill_if_empty",
+          proposedValue: false,
+          wouldChange: true,
+          meetsThreshold: false,
+          probabilityOrConfidence: 0.68,
+          thresholdUsed: 0.75,
+          triageMessage: "exercise: false (p=0.32)",
+        },
+        {
+          field: "meditation",
+          type: "noul",
+          status: "triage",
+          writeMode: "fill_if_empty",
+          proposedValue: false,
+          wouldChange: true,
+          meetsThreshold: false,
+          probabilityOrConfidence: 0.61,
+          thresholdUsed: 0.75,
+          triageMessage: "meditation: false (p=0.39)",
+        },
+        {
+          field: "existing_note",
+          type: "choice",
+          status: "triage",
+          writeMode: "fill_if_empty",
+          existingValue: "personal",
+          proposedValue: "work",
+          wouldChange: true,
+          meetsThreshold: false,
+          probabilityOrConfidence: 0.55,
+          thresholdUsed: 0.75,
+          triageMessage: "existing_note: work (0.55) vs personal (0.40)",
+        },
+      ],
+    });
+
+    expect(isGuessSelectableEvaluation(plan.fieldEvaluations[0])).toBe(true);
+    expect(isGuessSelectableEvaluation(plan.fieldEvaluations[2])).toBe(false);
+
+    const accepted = new Set([
+      makeOverwriteKey("daily", "exercise"),
+      makeOverwriteKey("daily", "existing_note"), // should still be blocked
+    ]);
+
+    const [skipRes] = applyTriageMode([plan], "skip_flags", accepted);
+    expect(skipRes.fieldPatches).toEqual({ rating: 5, exercise: false });
+    expect(skipRes.triageSuggestions).toEqual([]);
+    expect(skipRes.fieldEvaluations[0].appliedBestGuess).toBe(true);
+    expect(skipRes.fieldEvaluations[1].triageSkipped).toBe(true);
+    expect(skipRes.fieldEvaluations[2].triageSkipped).toBe(true);
+
+    const [flagRes] = applyTriageMode([plan], "write_flags", accepted);
+    expect(flagRes.fieldPatches).toEqual({ rating: 5, exercise: false });
+    expect(flagRes.triageSuggestions).toEqual([
+      "meditation: false (p=0.39)",
+      "existing_note: work (0.55) vs personal (0.40)",
+    ]);
+  });
+
+  it("re-gates thresholds up and down while protecting flag_above and custom thresholds", () => {
+    const plan = makePlan({
+      rulesetId: "daily",
+      rulesetThreshold: 0.75,
+      fieldPatches: { rating: 5, contains_pii: true, custom_field: "yes" },
+      triageSuggestions: ["exercise: false (p(true)=0.32, conf=0.68)"],
+      fieldEvaluations: [
+        {
+          field: "rating",
+          type: "score",
+          status: "apply",
+          writeMode: "fill_if_empty",
+          proposedValue: 5,
+          wouldChange: true,
+          meetsThreshold: true,
+          probabilityOrConfidence: 0.8,
+          thresholdUsed: 0.75,
+        },
+        {
+          field: "exercise",
+          type: "noul",
+          status: "triage",
+          writeMode: "fill_if_empty",
+          proposedValue: false,
+          wouldChange: true,
+          meetsThreshold: false,
+          probabilityOrConfidence: 0.68,
+          thresholdUsed: 0.75,
+          detail: "p(true)=0.32, conf=0.68",
+          triageMessage: "exercise: false (p(true)=0.32, conf=0.68)",
+        },
+        {
+          field: "contains_pii",
+          type: "noul",
+          status: "risk_flagged",
+          writeMode: "update",
+          isFlagAbove: true,
+          proposedValue: true,
+          wouldChange: true,
+          meetsThreshold: true,
+          probabilityOrConfidence: 0.22,
+          thresholdUsed: 0.15,
+          triageMessage: "contains_pii: flagged (p=0.22 >= 0.15)",
+        },
+        {
+          field: "custom_field",
+          type: "choice",
+          status: "apply",
+          writeMode: "fill_if_empty",
+          hasCustomThreshold: true,
+          proposedValue: "yes",
+          wouldChange: true,
+          meetsThreshold: true,
+          probabilityOrConfidence: 0.6,
+          thresholdUsed: 0.5,
+        },
+      ],
+    });
+
+    // Lower threshold to 0.65: exercise promotes to apply; risk & custom untouched
+    const [lowered] = applyThresholdOverride(
+      [plan],
+      new Map([["daily", 0.65]]),
+      "respect_rules"
+    );
+    expect(lowered.fieldPatches).toEqual({
+      rating: 5,
+      exercise: false,
+      contains_pii: true,
+      custom_field: "yes",
+    });
+    expect(lowered.triageSuggestions).toEqual(["contains_pii: flagged (p=0.22 >= 0.15)"]);
+    expect(lowered.fieldEvaluations[1].thresholdUsed).toBe(0.65);
+    expect(lowered.fieldEvaluations[2].thresholdUsed).toBe(0.15);
+    expect(lowered.fieldEvaluations[3].thresholdUsed).toBe(0.5);
+
+    // Raise threshold to 0.85: rating drops to triage with a generated message; custom stays applied
+    const [raised] = applyThresholdOverride(
+      [plan],
+      new Map([["daily", 0.85]]),
+      "respect_rules"
+    );
+    expect(raised.fieldPatches).toEqual({ contains_pii: true, custom_field: "yes" });
+    expect(raised.fieldEvaluations[0].status).toBe("triage");
+    expect(raised.triageSuggestions.some((s) => s.startsWith("rating: 5"))).toBe(true);
+    expect(raised.triageSuggestions.some((s) => s.startsWith("exercise:"))).toBe(true);
+    expect(raised.triageSuggestions.some((s) => s.startsWith("contains_pii:"))).toBe(true);
+  });
+
+  it("supports per-field threshold overrides for custom thresholds and flag_above risk checks", () => {
+    const plan = makePlan({
+      rulesetId: "daily",
+      rulesetThreshold: 0.85,
+      fieldPatches: { rating: 5, contains_pii: true },
+      triageSuggestions: [
+        "meditation: false (p(true)=0.39, conf=0.61)",
+        "contains_pii: flagged (p=0.22 >= 0.15)",
+      ],
+      fieldEvaluations: [
+        {
+          field: "rating",
+          type: "score",
+          status: "apply",
+          writeMode: "fill_if_empty",
+          proposedValue: 5,
+          wouldChange: true,
+          meetsThreshold: true,
+          probabilityOrConfidence: 0.9,
+          thresholdUsed: 0.85,
+        },
+        {
+          field: "meditation",
+          type: "noul",
+          status: "triage",
+          writeMode: "fill_if_empty",
+          hasCustomThreshold: true,
+          proposedValue: false,
+          wouldChange: true,
+          meetsThreshold: false,
+          probabilityOrConfidence: 0.61,
+          thresholdUsed: 0.9,
+          detail: "p(true)=0.39, conf=0.61",
+          triageMessage: "meditation: false (p(true)=0.39, conf=0.61)",
+        },
+        {
+          field: "contains_pii",
+          type: "noul",
+          status: "risk_flagged",
+          writeMode: "update",
+          isFlagAbove: true,
+          proposedValue: true,
+          wouldChange: true,
+          meetsThreshold: true,
+          probabilityOrConfidence: 0.22,
+          thresholdUsed: 0.15,
+          detail: "p(true)=0.22, thr=0.15",
+          triageMessage: "contains_pii: flagged (p=0.22 >= 0.15)",
+        },
+      ],
+    });
+
+    const fieldOverrides = new Map<string, number>([
+      [makeOverwriteKey("daily", "meditation"), 0.6],
+      [makeOverwriteKey("daily", "contains_pii"), 0.3],
+    ]);
+
+    const [updated] = applyThresholdOverride(
+      [plan],
+      new Map(),
+      "respect_rules",
+      fieldOverrides
+    );
+
+    // meditation promoted despite hasCustomThreshold; rating untouched; contains_pii unflagged to false
+    expect(updated.fieldPatches).toEqual({
+      rating: 5,
+      meditation: false,
+      contains_pii: false,
+    });
+    expect(updated.fieldEvaluations[1]).toMatchObject({
+      status: "apply",
+      meetsThreshold: true,
+      thresholdUsed: 0.6,
+    });
+    expect(updated.fieldEvaluations[2]).toMatchObject({
+      status: "apply",
+      proposedValue: false,
+      meetsThreshold: false,
+      thresholdUsed: 0.3,
+    });
+    expect(updated.triageSuggestions).toEqual([]);
+  });
+
+  it("compares unrounded confidence against threshold (0.896 < 0.90)", () => {
+    expect(countEvaluationsMeetingThreshold([0.896, 0.9, 0.901], 0.9)).toBe(2);
+
+    const plan = makePlan({
+      rulesetId: "daily",
+      rulesetThreshold: 0.85,
+      fieldPatches: { rating: 6 },
+      fieldEvaluations: [
+        {
+          field: "rating",
+          type: "score",
+          status: "apply",
+          writeMode: "fill_if_empty",
+          proposedValue: 6,
+          wouldChange: true,
+          meetsThreshold: true,
+          probabilityOrConfidence: 0.896,
+          thresholdUsed: 0.85,
+        },
+      ],
+    });
+
+    const [regat] = applyThresholdOverride(
+      [plan],
+      new Map([["daily", 0.9]]),
+      "respect_rules"
+    );
+    expect(regat.fieldEvaluations[0].status).toBe("triage");
+    expect(regat.fieldEvaluations[0].meetsThreshold).toBe(false);
+
+    const [overview] = summarizeBulkFieldOverviews([{ plans: [regat] }]);
+    expect(overview.writtenCount).toBe(0);
+    expect(overview.belowCount).toBe(1);
+    expect(overview.flaggedCount).toBe(1);
+    expect(overview.appliedEntries).toEqual([]);
+  });
+
+  it("excludes skip_existing from eligible counts and scales applied entries to true 0-100%", () => {
+    const items = [
+      // 3 preserved existing ratings
+      ...["6", "4", "5"].map((val) => ({
+        plans: [
+          makePlan({
+            rulesetId: "daily",
+            fieldPatches: {},
+            fieldEvaluations: [
+              {
+                field: "rating",
+                type: "score",
+                status: "skip_existing",
+                writeMode: "fill_if_empty",
+                existingValue: Number(val),
+                proposedValue: Number(val),
+                wouldChange: false,
+                meetsThreshold: true,
+                probabilityOrConfidence: 0.88,
+                thresholdUsed: 0.85,
+              },
+            ],
+          }),
+        ],
+      })),
+      // 6 written 5s, 6 written 6s, 3 written 7s = 15 written (40% / 40% / 20%)
+      ...[5, 5, 5, 5, 5, 5, 6, 6, 6, 6, 6, 6, 7, 7, 7].map((val) => ({
+        plans: [
+          makePlan({
+            rulesetId: "daily",
+            fieldPatches: { rating: val },
+            fieldEvaluations: [
+              {
+                field: "rating",
+                type: "score",
+                status: "apply",
+                writeMode: "fill_if_empty",
+                proposedValue: val,
+                wouldChange: true,
+                meetsThreshold: true,
+                probabilityOrConfidence: 0.92,
+                thresholdUsed: 0.85,
+              },
+            ],
+          }),
+        ],
+      })),
+      // 2 below threshold
+      ...[4, 5].map((val) => ({
+        plans: [
+          makePlan({
+            rulesetId: "daily",
+            fieldPatches: {},
+            fieldEvaluations: [
+              {
+                field: "rating",
+                type: "score",
+                status: "triage",
+                writeMode: "fill_if_empty",
+                proposedValue: val,
+                wouldChange: true,
+                meetsThreshold: false,
+                probabilityOrConfidence: 0.72,
+                thresholdUsed: 0.85,
+                triageSkipped: true,
+              },
+            ],
+          }),
+        ],
+      })),
+    ];
+
+    const [overview] = summarizeBulkFieldOverviews(items);
+    expect(overview.alreadyFilledCount).toBe(3);
+    expect(overview.eligibleCount).toBe(17);
+    expect(overview.writtenCount).toBe(15);
+    expect(overview.belowCount).toBe(2);
+    expect(overview.flaggedCount).toBe(0);
+    expect(overview.coveragePct).toBe(88);
+    expect(overview.appliedEntries.map((e) => [e.label, e.count, e.pct])).toEqual([
+      ["5", 6, 40],
+      ["6", 6, 40],
+      ["7", 3, 20],
+    ]);
+    expect(overview.distinctProposedValues).toEqual(["4", "5", "6", "7"]);
+    expect(sortFieldValueLabels(["false", "true"])).toEqual(["true", "false"]);
+  });
+
+  it("tracks best-guess promotions in writtenCount and appliedEntries", () => {
+    const plan = makePlan({
+      rulesetId: "daily",
+      fieldPatches: {},
+      triageSuggestions: ["meditation: false (p=0.39)"],
+      fieldEvaluations: [
+        {
+          field: "meditation",
+          type: "noul",
+          status: "triage",
+          writeMode: "fill_if_empty",
+          proposedValue: false,
+          wouldChange: true,
+          meetsThreshold: false,
+          probabilityOrConfidence: 0.61,
+          thresholdUsed: 0.9,
+          triageMessage: "meditation: false (p=0.39)",
+        },
+      ],
+    });
+    const [promoted] = applyTriageMode([plan], "apply_best_guess");
+    const [overview] = summarizeBulkFieldOverviews([{ plans: [promoted] }]);
+    expect(overview.writtenCount).toBe(1);
+    expect(overview.confidentCount).toBe(0);
+    expect(overview.bestGuessCount).toBe(1);
+    expect(overview.belowCount).toBe(0);
+    expect(overview.appliedEntries).toEqual([
+      {
+        label: "false",
+        count: 1,
+        pct: 100,
+        exactPct: 100,
+        guessCount: 1,
+        isRisk: false,
+      },
+    ]);
   });
 });

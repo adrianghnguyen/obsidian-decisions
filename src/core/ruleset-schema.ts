@@ -1,4 +1,4 @@
-import { parse as parseYaml } from "yaml";
+import { parse as parseYaml, parseDocument } from "yaml";
 import { parseCalendarDateUtc } from "./filter";
 import type {
   ChoiceFieldRule,
@@ -11,6 +11,7 @@ import type {
   RulesetConfig,
   ScoreFieldRule,
   TagRulesConfig,
+  TriageMode,
   WriteMode,
 } from "./types";
 
@@ -24,6 +25,14 @@ function isProbability(value: unknown): value is number {
 
 function isWriteMode(value: unknown): value is WriteMode {
   return value === "fill_if_empty" || value === "update";
+}
+
+function isTriageMode(value: unknown): value is TriageMode {
+  return (
+    value === "write_flags" ||
+    value === "skip_flags" ||
+    value === "apply_best_guess"
+  );
 }
 
 const ALLOWED_FILTER_OPERATORS = new Set<keyof FilterOperatorCondition>([
@@ -194,7 +203,7 @@ function validateFilterClause(
 
     if (
       (afterMs !== null && beforeMs !== null && afterMs >= beforeMs) ||
-      (afterMs !== null && onOrBeforeMs !== null && afterMs > onOrBeforeMs) ||
+      (afterMs !== null && onOrBeforeMs !== null && afterMs >= onOrBeforeMs) ||
       (onOrAfterMs !== null && beforeMs !== null && onOrAfterMs >= beforeMs) ||
       (onOrAfterMs !== null && onOrBeforeMs !== null && onOrAfterMs > onOrBeforeMs)
     ) {
@@ -204,7 +213,7 @@ function validateFilterClause(
     // Check contradictory numeric ranges
     if (
       (cond.gt !== undefined && cond.lt !== undefined && cond.gt >= cond.lt) ||
-      (cond.gt !== undefined && cond.lte !== undefined && cond.gt > cond.lte) ||
+      (cond.gt !== undefined && cond.lte !== undefined && cond.gt >= cond.lte) ||
       (cond.gte !== undefined && cond.lt !== undefined && cond.gte >= cond.lt) ||
       (cond.gte !== undefined && cond.lte !== undefined && cond.gte > cond.lte)
     ) {
@@ -437,6 +446,17 @@ function validateParsedDocument(
     }
   }
 
+  let globalTriageMode: TriageMode | undefined;
+  if (raw.triage_mode !== undefined) {
+    if (!isTriageMode(raw.triage_mode)) {
+      errors.push(
+        'triage_mode must be "write_flags", "skip_flags", or "apply_best_guess".'
+      );
+    } else {
+      globalTriageMode = raw.triage_mode;
+    }
+  }
+
   const globalExclude = validateExcludeGlobs(raw.exclude, "exclude", errors);
   const globalWhere = validateFilterClause(raw.where, "where", errors);
   const globalExcludeWhere = validateFilterClause(
@@ -493,6 +513,17 @@ function validateParsedDocument(
       }
     }
 
+    let triageMode: TriageMode | undefined;
+    if (rawRuleset.triage_mode !== undefined) {
+      if (!isTriageMode(rawRuleset.triage_mode)) {
+        errors.push(
+          `${base}.triage_mode must be "write_flags", "skip_flags", or "apply_best_guess".`
+        );
+      } else {
+        triageMode = rawRuleset.triage_mode;
+      }
+    }
+
     const fields: Record<string, FieldRule> = {};
     if (rawRuleset.fields !== undefined) {
       if (!isRecord(rawRuleset.fields)) {
@@ -533,6 +564,7 @@ function validateParsedDocument(
       version: typeof rawRuleset.version === "number" ? rawRuleset.version : 1,
       track_body_hash: trackBodyHash,
       auto_apply_threshold: autoApplyThreshold,
+      triage_mode: triageMode,
       fields,
       tag_rules: tagRules,
     };
@@ -544,6 +576,7 @@ function validateParsedDocument(
 
   return {
     model,
+    triage_mode: globalTriageMode,
     exclude: globalExclude,
     where: globalWhere,
     exclude_where: globalExcludeWhere,
@@ -609,6 +642,7 @@ export function parseRulesetDocument(
 
   const errors: string[] = [];
   let model: unknown = undefined;
+  let globalTriageMode: unknown = undefined;
   let globalExclude: unknown = undefined;
   let globalWhere: unknown = undefined;
   let globalExcludeWhere: unknown = undefined;
@@ -655,6 +689,9 @@ export function parseRulesetDocument(
       if (isRecord(fmRaw)) {
         if (fmRaw.model !== undefined) {
           model = fmRaw.model;
+        }
+        if (fmRaw.triage_mode !== undefined) {
+          globalTriageMode = fmRaw.triage_mode;
         }
         applyGlobalConfig(fmRaw, "Frontmatter");
         if (fmRaw.rulesets !== undefined) {
@@ -704,6 +741,9 @@ export function parseRulesetDocument(
     if (blockRaw.model !== undefined) {
       model = blockRaw.model;
     }
+    if (blockRaw.triage_mode !== undefined) {
+      globalTriageMode = blockRaw.triage_mode;
+    }
     applyGlobalConfig(blockRaw, `Code block #${blockIndex}`);
 
     if (blockRaw.rulesets !== undefined) {
@@ -717,6 +757,7 @@ export function parseRulesetDocument(
       for (const [key, value] of Object.entries(blockRaw)) {
         if (
           key === "model" ||
+          key === "triage_mode" ||
           key === "exclude" ||
           key === "where" ||
           key === "exclude_where"
@@ -740,6 +781,7 @@ export function parseRulesetDocument(
 
   const assembled: Record<string, unknown> = {
     ...(model !== undefined ? { model } : {}),
+    ...(globalTriageMode !== undefined ? { triage_mode: globalTriageMode } : {}),
     ...(globalExclude !== undefined ? { exclude: globalExclude } : {}),
     ...(globalWhere !== undefined ? { where: globalWhere } : {}),
     ...(globalExcludeWhere !== undefined ? { exclude_where: globalExcludeWhere } : {}),
@@ -748,4 +790,175 @@ export function parseRulesetDocument(
 
   const config = validateParsedDocument(assembled, errors);
   return { config, errors };
+}
+
+/**
+ * Surgically updates `auto_apply_threshold` (or a specific field's `threshold`
+ * / `flag_above`) for `rulesetId` inside a raw YAML ruleset file or a Markdown
+ * note's matching fenced YAML block (or frontmatter), preserving surrounding
+ * prose, comments, and sibling rulesets. Re-validates the full document before
+ * returning.
+ */
+export function updateRulesetThresholdInDocument(
+  content: string,
+  rulesetId: string,
+  newThreshold: number,
+  filePath?: string,
+  field?: { name: string; key: "threshold" | "flag_above" }
+): { updated: string; changed: boolean; errors: string[] } {
+  const rounded = Math.round(newThreshold * 100) / 100;
+  if (!isProbability(rounded)) {
+    return {
+      updated: content,
+      changed: false,
+      errors: [`Threshold must be between 0 and 1 (got "${String(newThreshold)}").`],
+    };
+  }
+
+  const updateYamlSnippet = (
+    yamlText: string,
+    allowShorthand: boolean
+  ): { found: boolean; changed: boolean; text: string; errors: string[] } => {
+    const doc = parseDocument(yamlText);
+    if (doc.errors.length > 0) {
+      return {
+        found: false,
+        changed: false,
+        text: yamlText,
+        errors: doc.errors.map((e) => e.message),
+      };
+    }
+
+    let pathPrefix: string[] | null = null;
+    if (doc.hasIn(["rulesets", rulesetId])) {
+      pathPrefix = ["rulesets", rulesetId];
+    } else if (
+      allowShorthand &&
+      rulesetId !== "model" &&
+      rulesetId !== "triage_mode" &&
+      rulesetId !== "exclude" &&
+      rulesetId !== "where" &&
+      rulesetId !== "exclude_where" &&
+      doc.has(rulesetId)
+    ) {
+      pathPrefix = [rulesetId];
+    }
+
+    if (!pathPrefix) {
+      return { found: false, changed: false, text: yamlText, errors: [] };
+    }
+
+    if (field) {
+      const fieldPath = [...pathPrefix, "fields", field.name];
+      if (!doc.hasIn(fieldPath)) {
+        return {
+          found: true,
+          changed: false,
+          text: yamlText,
+          errors: [`Field "${field.name}" not found in ruleset "${rulesetId}".`],
+        };
+      }
+      const keyPath = [...fieldPath, field.key];
+      const current = doc.getIn(keyPath);
+      if (typeof current === "number" && Math.abs(current - rounded) < 1e-9) {
+        return { found: true, changed: false, text: yamlText, errors: [] };
+      }
+      doc.setIn(keyPath, rounded);
+      return { found: true, changed: true, text: doc.toString(), errors: [] };
+    }
+
+    const current = doc.getIn([...pathPrefix, "auto_apply_threshold"]);
+    if (typeof current === "number" && Math.abs(current - rounded) < 1e-9) {
+      return { found: true, changed: false, text: yamlText, errors: [] };
+    }
+
+    doc.setIn([...pathPrefix, "auto_apply_threshold"], rounded);
+    return { found: true, changed: true, text: doc.toString(), errors: [] };
+  };
+
+  const isMarkdownPath = filePath?.toLowerCase().endsWith(".md") ?? false;
+  FENCED_BLOCK_RE.lastIndex = 0;
+  const hasFencedBlock = FENCED_BLOCK_RE.test(content);
+  FENCED_BLOCK_RE.lastIndex = 0;
+
+  if (!isMarkdownPath && !hasFencedBlock) {
+    const res = updateYamlSnippet(content, false);
+    if (res.errors.length > 0) {
+      return { updated: content, changed: false, errors: res.errors };
+    }
+    if (!res.found) {
+      return {
+        updated: content,
+        changed: false,
+        errors: [`Ruleset "${rulesetId}" not found in file.`],
+      };
+    }
+    if (!res.changed) {
+      return { updated: content, changed: false, errors: [] };
+    }
+    const validation = parseRulesetDocument(res.text, filePath);
+    if (!validation.config) {
+      return { updated: content, changed: false, errors: validation.errors };
+    }
+    return { updated: res.text, changed: true, errors: [] };
+  }
+
+  // Markdown: scan fenced blocks first
+  const fmMatch = content.match(FRONTMATTER_RE);
+  const bodyOffset = fmMatch ? fmMatch[0].length : 0;
+  const body = content.slice(bodyOffset);
+
+  const blockRe = /(```[ \t]*(?:yaml|yml|decisions)[ \t]*\r?\n)([\s\S]*?)(```)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = blockRe.exec(body)) !== null) {
+    const opener = match[1];
+    const blockText = match[2];
+    const res = updateYamlSnippet(blockText, true);
+    if (res.errors.length > 0) {
+      return { updated: content, changed: false, errors: res.errors };
+    }
+    if (res.found) {
+      if (!res.changed) {
+        return { updated: content, changed: false, errors: [] };
+      }
+      const absStart = bodyOffset + match.index + opener.length;
+      const absEnd = absStart + blockText.length;
+      const updated = content.slice(0, absStart) + res.text + content.slice(absEnd);
+      const validation = parseRulesetDocument(updated, filePath);
+      if (!validation.config) {
+        return { updated: content, changed: false, errors: validation.errors };
+      }
+      return { updated, changed: true, errors: [] };
+    }
+  }
+
+  // Fallback: check frontmatter `rulesets.<rulesetId>`
+  if (fmMatch) {
+    const fullFm = fmMatch[0];
+    const fmYaml = fmMatch[1];
+    const innerOffset = fullFm.indexOf(fmYaml);
+    const res = updateYamlSnippet(fmYaml, false);
+    if (res.errors.length > 0) {
+      return { updated: content, changed: false, errors: res.errors };
+    }
+    if (res.found) {
+      if (!res.changed) {
+        return { updated: content, changed: false, errors: [] };
+      }
+      const absEnd = innerOffset + fmYaml.length;
+      const updated =
+        content.slice(0, innerOffset) + res.text.trimEnd() + content.slice(absEnd);
+      const validation = parseRulesetDocument(updated, filePath);
+      if (!validation.config) {
+        return { updated: content, changed: false, errors: validation.errors };
+      }
+      return { updated, changed: true, errors: [] };
+    }
+  }
+
+  return {
+    updated: content,
+    changed: false,
+    errors: [`Ruleset "${rulesetId}" not found in ruleset file.`],
+  };
 }
