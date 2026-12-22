@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## 0.8.1-beta.1
+
+Moved the **Randomize sample** toggle inline into the **Sample size** row in the **Bulk classify** setup modal.
+
+- Moved the **Randomize** toggle and clickable label into the **Sample size** `Setting` row when running a capped dry run, with the shuffle explanation moved to the toggle tooltip and row description.
+- Added responsive flex-wrap styling (`.decisions-sample-size-control`, `.decisions-inline-toggle`, `.decisions-inline-toggle-label`) in `styles.css`.
+
 ## 0.8.0
 
 Stable release promoting `0.8.0-beta.1`–`beta.3`: first-run **Init** onboarding, **Bulk classify** (dry run by default) with randomized sampling and cautioned skip-dry-run, split **Bulk apply**, canonical ruleset hashing, 4-state stamp detection, and minimal colored status dots.
