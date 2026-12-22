@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## 0.8.0-beta.2
+
+Added an optional **Randomize sample** toggle for capped bulk dry runs.
+
+- Added `randomize` (Fisher–Yates shuffle, with optional deterministic `rng` for testing) to `DecisionsRunner.runBulkDryRun` so capped samples aren't skewed by folder or date order while keeping filters, time range, cooldown, and stamp checks intact.
+- Added a **Randomize sample** toggle in the **Bulk classify** setup modal when running a capped dry run.
+
 ## 0.8.0-beta.1
 
 Added first-run Init onboarding, renamed bulk workflows to **Bulk classify** (dry run by default), and added split **Bulk apply** actions with a cautioned skip-dry-run toggle.
