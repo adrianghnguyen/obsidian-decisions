@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## 0.6.1
+
+Replaced the visual Rule Builder with copyable YAML templates and fixed Settings tab overflow.
+
+- Removed the visual Rule Builder view and serializer to keep configuration lightweight and file-first.
+- Fixed Settings tab layout overflow by splitting **Ruleset file path** and **Ruleset actions** into cleanly wrapping rows.
+- Added a compact **YAML templates** card in Settings with copyable, schema-validated snippets for Rulesets, Yes / No (`noul`), Risk alerts (`flag_above`), Choice, Score, Auto-tags, and Filters.
+
 ## 0.6.0
 
 Visual rule builder, redesigned layperson-friendly dry-run previews, dynamic threshold tuning, and counting accuracy fixes.
