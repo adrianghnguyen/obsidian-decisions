@@ -1,0 +1,13 @@
+# Changelog
+
+## [Unreleased]
+
+## 0.6.0
+
+Visual rule builder, redesigned layperson-friendly dry-run previews, dynamic threshold tuning, and counting accuracy fixes.
+
+- Redesigned bulk dry-run review into a 3-step flow: **1 · AI confidence** (Value Swimlanes dot view with automatic grouped stacked-bar fallback above 40 notes, draggable cutoff with dotted saved marker, and `← Less confident` / `More confident →` axis caption), **2 · Proposed values** (aligned `0–100%` overview table across all properties), and **3 · Per-file details** (preview pane on the left, file list on the right, click-dot-to-jump with highlight).
+- Upgraded single-note dry-run preview with draggable inline confidence meters, conditional `Ruleset default` bar (auto-hides when all active properties use custom thresholds), live frontmatter diff, and colocated `Save threshold changes to ruleset`.
+- Added 3-way **Uncertain fields** handling (`skip_flags` default, `write_flags`, `apply_best_guess`), inline per-note `Use guess` checkboxes, per-field and ruleset threshold saving, selective overwrite of existing values, plain-English UI copy, and sample size options `5 / 10 (default) / 20 / 50 / 100`.
+- Added the visual **Rule Builder** view (sidebar, Notes / Properties / Tags tabs, defaults editor, live YAML drawer, and lossless YAML/Markdown serializer).
+- Fixed threshold boundary rounding (`0.896` vs `90%`) and `skip_existing` counting consistency between confidence charts and proposed value breakdowns.
