@@ -488,9 +488,10 @@ function validateParsedDocument(
     }
 
     if (
-      typeof rawRuleset.version !== "number" ||
-      !Number.isInteger(rawRuleset.version) ||
-      rawRuleset.version < 1
+      rawRuleset.version !== undefined &&
+      (typeof rawRuleset.version !== "number" ||
+        !Number.isInteger(rawRuleset.version) ||
+        rawRuleset.version < 1)
     ) {
       errors.push(`${base}.version must be a positive integer.`);
     }

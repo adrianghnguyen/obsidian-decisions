@@ -264,6 +264,7 @@ describe("DecisionsRunner filters", () => {
       filteredOut: 2,
       optOut: 1,
       outsideTimeRange: 0,
+      ruleChanged: 0,
       eligible: 2,
       samplePaths: ["Notes/keep-1.md", "Notes/keep-2.md"],
     });
@@ -304,7 +305,7 @@ describe("DecisionsRunner filters", () => {
     });
     expect(okStatuses[0]).toMatchObject({
       rulesetId: "backfill",
-      activeState: "match",
+      activeState: "new",
       eligibleCount: 1,
     });
     expect(okStatuses[1]).toMatchObject({
@@ -519,6 +520,7 @@ describe("DecisionsRunner filters", () => {
       filteredOut: 0,
       optOut: 0,
       outsideTimeRange: 1,
+      ruleChanged: 0,
       eligible: 2,
       samplePaths: ["Daily/2026-05-10.md", "Daily/2026-05-20.md"],
     });

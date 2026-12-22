@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TFile, type App } from "obsidian";
+import { formatStateStamp, hashBody, hashRuleset } from "../../core/state";
 import type { DecisionsConfig } from "../../core/types";
 import { DecisionsRunner } from "../runner";
 import {
@@ -323,5 +324,120 @@ describe("DecisionsRunner.runBulkDryRun randomize", () => {
     expect(result.items.map((i) => i.path)).toEqual(["Notes/r1.md", "Notes/r2.md"]);
     expect(result.remainingAfterCap).toBe(1);
     expect(result.skippedFiltered).toBe(1);
+  });
+});
+
+describe("DecisionsRunner rule-hash states & includeRuleChanged", () => {
+  beforeEach(() => {
+    mockTransport.mockReset();
+    mockTransport.mockResolvedValue({
+      status: 200,
+      text: JSON.stringify({
+        answers: {
+          flag: { type: "noul", noul: 0.9, confidence: 0.9 },
+        },
+      }),
+    });
+  });
+
+  const baseConfig: DecisionsConfig = {
+    rulesets: {
+      demo: {
+        glob: "Notes/**/*.md",
+        version: 1,
+        auto_apply_threshold: 0.8,
+        fields: {
+          flag: {
+            type: "noul",
+            instructions: "Check?",
+            write_mode: "fill_if_empty",
+          },
+        },
+      },
+    },
+  };
+
+  it("skips rule_changed notes when includeRuleChanged is false while running unseen and note_changed", async () => {
+    const body = "Body";
+    const bh = await hashBody(body);
+    const rh = await hashRuleset(baseConfig.rulesets.demo, "gemini-decision-2");
+
+    const unseen = makeFile("Notes/unseen.md");
+    const upToDate = makeFile("Notes/uptodate.md");
+    const noteChanged = makeFile("Notes/notechanged.md");
+    const ruleChanged = makeFile("Notes/rulechanged.md");
+
+    const { runner } = makeHarness([
+      { file: unseen, content: body },
+      {
+        file: upToDate,
+        content: body,
+        frontmatter: { decisions_state: [formatStateStamp("demo", 1, bh, rh)] },
+      },
+      {
+        file: noteChanged,
+        content: body,
+        frontmatter: { decisions_state: [formatStateStamp("demo", 1, "00000000", rh)] },
+      },
+      {
+        file: ruleChanged,
+        content: body,
+        frontmatter: { decisions_state: [formatStateStamp("demo", 1, bh, "deadbeef")] },
+      },
+    ]);
+
+    const resExcluded = await runner.runBulkDryRun({
+      config: baseConfig,
+      includeRuleChanged: false,
+    });
+    expect(resExcluded.items.map((i) => i.path).sort()).toEqual([
+      "Notes/notechanged.md",
+      "Notes/unseen.md",
+    ]);
+    expect(resExcluded.skippedUpToDate).toBe(1);
+    expect(resExcluded.skippedRuleChanged).toBe(1);
+
+    const resIncluded = await runner.runBulkApply({
+      config: baseConfig,
+      includeRuleChanged: true,
+    });
+    expect(resIncluded.applied).toBe(3);
+    expect(resIncluded.skippedUpToDate).toBe(1);
+    expect(resIncluded.skippedRuleChanged).toBe(0);
+  });
+
+  it("reports new, up_to_date, note_changed, and rule_changed in getActiveFileRulesetStatusesAsync", async () => {
+    const body = "Hello";
+    const bh = await hashBody(body);
+    const rh = await hashRuleset(baseConfig.rulesets.demo, "gemini-decision-2");
+
+    const fNew = makeFile("Notes/new.md");
+    const fOk = makeFile("Notes/ok.md");
+    const fNote = makeFile("Notes/note.md");
+    const fRule = makeFile("Notes/rule.md");
+
+    const { runner } = makeHarness([
+      { file: fNew, content: body },
+      {
+        file: fOk,
+        content: body,
+        frontmatter: { decisions_state: [formatStateStamp("demo", 1, bh, rh)] },
+      },
+      {
+        file: fNote,
+        content: body,
+        frontmatter: { decisions_state: [formatStateStamp("demo", 1, "11111111", rh)] },
+      },
+      {
+        file: fRule,
+        content: body,
+        frontmatter: { decisions_state: [formatStateStamp("demo", 1, bh, "22222222")] },
+      },
+    ]);
+
+    expect((await runner.getActiveFileRulesetStatusesAsync(fNew, baseConfig))[0].activeState).toBe("new");
+    expect((await runner.getActiveFileRulesetStatusesAsync(fOk, baseConfig))[0].activeState).toBe("up_to_date");
+    expect((await runner.getActiveFileRulesetStatusesAsync(fNote, baseConfig))[0].activeState).toBe("note_changed");
+    expect((await runner.getActiveFileRulesetStatusesAsync(fRule, baseConfig))[0].activeState).toBe("rule_changed");
   });
 });
