@@ -8,6 +8,7 @@ export interface RulesetPanelActions {
   onForcePreviewActive: (rulesetId: string) => void;
   onOpenBulk: (rulesetId?: string) => void;
   onOpenRulesetNote: () => void;
+  onOpenBuilder?: () => void;
   onValidate: () => void;
   onOpenSettings: () => void;
 }
@@ -23,17 +24,17 @@ export interface RulesetPanelState {
 function stateBadgeLabel(state: ActiveRulesetState): string {
   switch (state) {
     case "match":
-      return "match";
+      return "ready";
     case "up_to_date":
-      return "up to date";
+      return "checked";
     case "filtered_out":
       return "filtered";
     case "opt_out":
-      return "opt-out";
+      return "skipped";
     case "no_match":
       return "no match";
     case "no_file":
-      return "no file";
+      return "no note";
   }
 }
 
@@ -113,7 +114,7 @@ export function renderRulesetPanel(
       if (typeof status.eligibleCount === "number") {
         rightGroup.createSpan({
           cls: "decisions-ruleset-count",
-          text: `${status.eligibleCount} eligible`,
+          text: `${status.eligibleCount} ${status.eligibleCount === 1 ? "note" : "notes"}`,
         });
       }
 
@@ -159,7 +160,7 @@ export function renderRulesetPanel(
 
       if (status.activeState === "filtered_out" || status.activeState === "opt_out") {
         const forceBtn = rowActions.createEl("button", {
-          text: "Force preview",
+          text: "Preview anyway",
           cls: "decisions-btn-ghost",
         });
         forceBtn.addEventListener("click", () => {
@@ -170,8 +171,8 @@ export function renderRulesetPanel(
 
       const bulkLabel =
         typeof status.eligibleCount === "number"
-          ? `Bulk (${status.eligibleCount})`
-          : "Bulk";
+          ? `Dry run (${status.eligibleCount})`
+          : "Dry run";
       const bulkBtn = rowActions.createEl("button", {
         text: bulkLabel,
         cls: "decisions-btn-bulk",
@@ -186,6 +187,14 @@ export function renderRulesetPanel(
   // Footer
   const footer = container.createDiv({ cls: "decisions-popover-footer" });
 
+  if (actions.onOpenBuilder) {
+    const editBtn = footer.createEl("button", { text: "Edit rules" });
+    editBtn.addEventListener("click", () => {
+      closePanel();
+      actions.onOpenBuilder?.();
+    });
+  }
+
   const openBtn = footer.createEl("button", { text: "Open ruleset" });
   openBtn.addEventListener("click", () => {
     closePanel();
@@ -193,7 +202,7 @@ export function renderRulesetPanel(
   });
 
   const validateBtn = footer.createEl("button", {
-    text: state.config ? "Validate" : "Re-validate",
+    text: state.config ? "Check rules" : "Re-check rules",
   });
   validateBtn.addEventListener("click", () => {
     closePanel();
@@ -201,7 +210,7 @@ export function renderRulesetPanel(
   });
 
   if (state.config && state.statuses.length > 0) {
-    const bulkAllBtn = footer.createEl("button", { text: "Bulk all" });
+    const bulkAllBtn = footer.createEl("button", { text: "Dry run all" });
     bulkAllBtn.addEventListener("click", () => {
       closePanel();
       actions.onOpenBulk(undefined);

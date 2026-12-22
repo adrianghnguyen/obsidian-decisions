@@ -1,4 +1,5 @@
 import { Notice, PluginSettingTab, SecretComponent, Setting, type App } from "obsidian";
+import type { TriageMode } from "../core/types";
 import type DecisionsPlugin from "../main";
 import {
   getBundledAgentSkill,
@@ -74,7 +75,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("Ruleset file path")
       .setDesc(
-        "Vault-relative path to a Markdown note (.md with fenced ```yaml``` blocks) or raw .yaml file. Syncs with your vault."
+        "Note in your vault containing your classification rules (.md or .yaml). Syncs across devices."
       )
       .addText((text) => {
         rulesetInputEl = text.inputEl;
@@ -106,7 +107,12 @@ export class DecisionsSettingTab extends PluginSettingTab {
         })
       )
       .addButton((button) =>
-        button.setButtonText("Validate").onClick(async () => {
+        button.setButtonText("Open rule builder").onClick(() => {
+          void this.plugin.openRuleBuilder();
+        })
+      )
+      .addButton((button) =>
+        button.setButtonText("Check rules").onClick(async () => {
           validationContainer.empty();
           const result = await this.plugin.runner.loadConfig();
           const box = validationContainer.createDiv({
@@ -154,7 +160,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("Auto-run on edit (this device only)")
       .setDesc(
-        "Stored locally in localStorage — NOT synced via data.json. Enable on one primary desktop and keep secondary/mobile devices manual-only to avoid simultaneous sync races."
+        "Saved only on this device (not synced). Turn this on for one main desktop and leave other devices manual so they don't overwrite each other."
       )
       .addToggle((toggle) =>
         toggle.setValue(getDeviceAutoRunEnabled()).onChange((value) => {
@@ -168,9 +174,9 @@ export class DecisionsSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("Edit cooldown (seconds)")
+      .setName("Wait after editing (seconds)")
       .setDesc(
-        "Skip files modified more recently than this cooldown during auto-run and incremental catch-up."
+        "Wait this many seconds after you stop editing a note before checking it automatically."
       )
       .addText((text) =>
         text
@@ -186,9 +192,9 @@ export class DecisionsSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("Require dry-run approval for bulk runs")
+      .setName("Preview before applying to multiple notes")
       .setDesc(
-        "When enabled, incremental catch-up evaluates notes into a review modal with value distributions and lazy per-file diffs before writing anything."
+        "Show a summary with value charts and diffs so you can approve changes before anything is written."
       )
       .addToggle((toggle) =>
         toggle
@@ -200,26 +206,51 @@ export class DecisionsSettingTab extends PluginSettingTab {
       );
 
     new Setting(containerEl)
-      .setName("Default bulk batch cap")
+      .setName("When AI isn't confident")
       .setDesc(
-        "Maximum pending notes evaluated per bulk dry run. Capped batches are resumable via decisions_state stamps."
+        "Choose what happens when a property falls below your confidence threshold. Skip keeps frontmatter clean; Flag adds needs_triage with suggestions; Best guesses applies the top guess anyway. Risk alerts still notify you separately."
       )
       .addDropdown((dropdown) =>
         dropdown
+          .addOption("skip_flags", "Skip review flags (leave blank)")
+          .addOption("write_flags", "Flag for review (below threshold)")
+          .addOption("apply_best_guess", "Apply best guesses (below threshold)")
+          .setValue(this.plugin.settings.defaultTriageMode)
+          .onChange(async (value) => {
+            this.plugin.settings.defaultTriageMode = value as TriageMode;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Default sample size")
+      .setDesc(
+        "Maximum notes checked per dry run. Larger folders can be processed a batch at a time."
+      )
+      .addDropdown((dropdown) => {
+        const allowedLimits = [0, 5, 10, 20, 50, 100];
+        const savedLimit = this.plugin.settings.defaultBulkBatchLimit;
+        const normalizedLimit = allowedLimits.includes(savedLimit)
+          ? savedLimit
+          : savedLimit > 100
+            ? 100
+            : 10;
+        dropdown
+          .addOption("5", "5 notes")
+          .addOption("10", "10 notes (recommended)")
           .addOption("20", "20 notes")
-          .addOption("50", "50 notes (recommended)")
+          .addOption("50", "50 notes")
           .addOption("100", "100 notes")
-          .addOption("250", "250 notes")
           .addOption("0", "All (uncapped)")
-          .setValue(String(this.plugin.settings.defaultBulkBatchLimit))
+          .setValue(String(normalizedLimit))
           .onChange(async (value) => {
             const parsed = Number.parseInt(value, 10);
             if (Number.isFinite(parsed) && parsed >= 0) {
               this.plugin.settings.defaultBulkBatchLimit = parsed;
               await this.plugin.saveSettings();
             }
-          })
-      );
+          });
+      });
 
     new Setting(containerEl).setName("Agent & CLI integration").setHeading();
 
@@ -257,7 +288,9 @@ export class DecisionsSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Debug logging")
-      .setDesc("Log Decisions API evaluation activity to the developer console.")
+      .setDesc(
+        "Write detailed plugin activity to Obsidian's developer console for troubleshooting."
+      )
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.debugMode).onChange(async (value) => {
           this.plugin.settings.debugMode = value;

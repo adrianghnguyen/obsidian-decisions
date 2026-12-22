@@ -1,4 +1,5 @@
 import { Notice, Plugin, TFile, type App } from "obsidian";
+import { applyDefaultTriageModes } from "./core/diff";
 import { buildLiveAgentGuide } from "./plugin/agent-skill";
 import {
   BulkDryRunProgressModal,
@@ -6,6 +7,10 @@ import {
   BulkRunConfigModal,
 } from "./plugin/bulk-modals";
 import { registerDecisionsCliHandlers } from "./plugin/cli-handlers";
+import {
+  DECISIONS_BUILDER_VIEW_TYPE,
+  DecisionsBuilderView,
+} from "./plugin/builder/builder-view";
 import { DecisionsPreviewModal } from "./plugin/preview-modal";
 import {
   RulesetPickerModal,
@@ -47,6 +52,19 @@ export default class DecisionsPlugin extends Plugin {
     });
 
     registerDecisionsCliHandlers(this);
+
+    this.registerView(
+      DECISIONS_BUILDER_VIEW_TYPE,
+      (leaf) => new DecisionsBuilderView(leaf, this)
+    );
+
+    this.addCommand({
+      id: "open-rule-builder",
+      name: "Open rule builder",
+      callback: () => {
+        void this.openRuleBuilder();
+      },
+    });
 
     // 3 focused commands (A5): full parity with desktop status-bar popover,
     // including mobile where no status bar exists.
@@ -234,15 +252,15 @@ export default class DecisionsPlugin extends Plugin {
       );
       el.setAttr(
         "title",
-        `${matchCount} eligible ${matchCount === 1 ? "ruleset matches" : "rulesets match"} the active note`
+        `${matchCount} ${matchCount === 1 ? "ruleset is" : "rulesets are"} ready to run on this note`
       );
       return;
     }
 
     const hasUpToDate = statuses.some((s) => s.activeState === "up_to_date");
     if (hasUpToDate) {
-      el.setText("Decisions · up to date");
-      el.setAttr("title", "Matching rulesets are already up to date on this note");
+      el.setText("Decisions · checked");
+      el.setAttr("title", "This note has already been checked by all matching rulesets");
       return;
     }
 
@@ -314,6 +332,9 @@ export default class DecisionsPlugin extends Plugin {
       onOpenRulesetNote: () => {
         void this.openRulesetNote();
       },
+      onOpenBuilder: () => {
+        void this.openRuleBuilder();
+      },
       onValidate: () => {
         void this.validateRulesetsNotice();
       },
@@ -355,6 +376,17 @@ export default class DecisionsPlugin extends Plugin {
   private async openRulesetPickerModal(): Promise<void> {
     const state = await this.buildPanelState();
     new RulesetPickerModal(this.app, state, this.buildPanelActions()).open();
+  }
+
+  async openRuleBuilder(): Promise<void> {
+    const existing = this.app.workspace.getLeavesOfType(DECISIONS_BUILDER_VIEW_TYPE);
+    if (existing.length > 0) {
+      await this.app.workspace.revealLeaf(existing[0]);
+      return;
+    }
+    const leaf = this.app.workspace.getLeaf("tab");
+    await leaf.setViewState({ type: DECISIONS_BUILDER_VIEW_TYPE, active: true });
+    await this.app.workspace.revealLeaf(leaf);
   }
 
   private async openRulesetNote(): Promise<void> {
@@ -448,6 +480,17 @@ export default class DecisionsPlugin extends Plugin {
                   existingMode: "review_overwrites",
                 });
               },
+          onSaveThreshold: async (rulesetId, newThreshold, field) => {
+            const res = await this.runner.updateRulesetThreshold(
+              rulesetId,
+              newThreshold,
+              field
+            );
+            if (res.saved) {
+              void this.refreshConfig();
+            }
+            return res;
+          },
         }
       ).open();
     } catch (err) {
@@ -467,13 +510,13 @@ export default class DecisionsPlugin extends Plugin {
       if (result.skippedReason === "no_match") {
         new Notice("No ruleset matched this note.");
       } else if (result.skippedReason === "decisions_skip") {
-        new Notice("Skipped: note has decisions_skip: true.");
+        new Notice("Skipped: this note is marked decisions_skip: true.");
       } else if (result.skippedReason === "filtered_out") {
-        new Notice("Skipped by ruleset exclusion/filter rules.");
+        new Notice("Skipped by your ruleset filters.");
       } else if (result.skippedReason === "up_to_date") {
-        new Notice("Already up to date for all matching rulesets.");
+        new Notice("This note is already checked and up to date.");
       } else {
-        await this.runner.applyPlans(file, result.plans);
+        await this.runner.applyPlans(file, applyDefaultTriageModes(result.plans));
         new Notice(`Applied ${result.plans.length} ruleset(s) to ${file.basename}.`);
       }
       this.setJobStatus(null);
@@ -497,8 +540,9 @@ export default class DecisionsPlugin extends Plugin {
         this.runner,
         config,
         this.settings.defaultBulkBatchLimit,
+        this.settings.defaultTriageMode,
         (options) => {
-          this.setJobStatus("bulk running…");
+          this.setJobStatus("checking notes…");
           new BulkDryRunProgressModal(
             this.app,
             this.runner,
@@ -506,7 +550,9 @@ export default class DecisionsPlugin extends Plugin {
             options,
             (result) => {
               this.setJobStatus(null);
-              new BulkReviewModal(this.app, this.runner, result).open();
+              new BulkReviewModal(this.app, this.runner, result, () => {
+                void this.refreshConfig();
+              }).open();
             }
           ).open();
         },
@@ -539,7 +585,7 @@ export default class DecisionsPlugin extends Plugin {
     try {
       const result = await this.runner.evaluateFile(file);
       if (result.plans.length > 0) {
-        await this.runner.applyPlans(file, result.plans);
+        await this.runner.applyPlans(file, applyDefaultTriageModes(result.plans));
         this.updateStatusBar();
         if (this.settings.debugMode) {
           console.debug(
