@@ -325,14 +325,31 @@ my-ruleset:
   - "Templates/**"
   - "**/Archive/**"
 where:
+  $date:
+    on_or_after: "-30d"
   status:
     in: ["draft", "active"]
-  file-created:
-    on_or_after: "2026-01-01"
   summary:
     exists: false
 exclude_where:
   tags:
     contains: "private"`,
+  },
+  {
+    id: "time-range",
+    label: "Time range",
+    summary:
+      'Limit a ruleset to a rolling window ("-7d", "-30d", "today") or fixed calendar dates using $date, $filename_date, $mtime, or a frontmatter property.',
+    pasteHint: "Paste indented inside a ruleset alongside glob:.",
+    kind: "ruleset_section",
+    yaml: `where:
+  # Auto-resolves filename YYYY-MM-DD -> date/file-created -> file modified time
+  $date:
+    on_or_after: "-30d"
+    on_or_before: "today"
+  # Or pin a fixed range on a frontmatter property:
+  # file-created:
+  #   on_or_after: "2026-01-01"
+  #   on_or_before: "2026-12-31"`,
   },
 ];

@@ -1,10 +1,12 @@
 import { matchGlob } from "./glob";
 import type {
+  BulkTimeRange,
   DecisionsConfig,
   FilterClause,
   FilterOperatorCondition,
   FilterScalar,
   RulesetConfig,
+  TimeRangeDateSource,
 } from "./types";
 
 export type FilterSkipReason = "excluded_path" | "filtered_out";
@@ -16,8 +18,30 @@ export type FilterResult =
 const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_DATETIME_RE =
   /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):?(\d{2}))?$/;
+const RELATIVE_DATE_RE = /^([+-])(\d+)([dwmy])$/i;
+const FILENAME_DATE_RE = /(?:^|[^0-9])(\d{4}-\d{2}-\d{2})(?:[^0-9]|$)/;
 const WIKILINK_RE = /^\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]$/;
 const NUMBER_STR_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const AUTO_FRONTMATTER_DATE_FIELDS = ["date", "file-created", "created"] as const;
+
+function utcDayFromMs(ms: number): number {
+  const d = new Date(ms);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+}
+
+function addUtcMonthsClamped(
+  year: number,
+  month: number,
+  day: number,
+  deltaMonths: number
+): number {
+  const totalMonths = year * 12 + month + deltaMonths;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = ((totalMonths % 12) + 12) % 12;
+  const daysInMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  return Date.UTC(targetYear, targetMonth, Math.min(day, daysInMonth));
+}
 
 function isValidCalendarDate(year: number, month: number, day: number): boolean {
   if (month < 1 || month > 12 || day < 1 || day > 31) {
@@ -32,12 +56,13 @@ function isValidCalendarDate(year: number, month: number, day: number): boolean 
 }
 
 /**
- * Parses a YYYY-MM-DD string, ISO datetime string, or Date object into a UTC
- * calendar-day epoch timestamp (ms at 00:00:00 UTC). Returns null for any
- * malformed or impossible calendar date so invalid values never satisfy date
- * comparisons via lexicographical ordering.
+ * Parses a YYYY-MM-DD string, ISO datetime string, Date object, or relative date
+ * string (`"today"`, `"yesterday"`, `"-7d"`, `"-30d"`, `"-2w"`, `"-3m"`, `"-1y"`,
+ * `"+7d"`) into a UTC calendar-day epoch timestamp (ms at 00:00:00 UTC). Returns
+ * null for any malformed or impossible calendar date so invalid values never
+ * satisfy date comparisons via lexicographical ordering.
  */
-export function parseCalendarDateUtc(value: unknown): number | null {
+export function parseCalendarDateUtc(value: unknown, nowMs?: number): number | null {
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) {
       return null;
@@ -50,6 +75,45 @@ export function parseCalendarDateUtc(value: unknown): number | null {
   }
 
   const trimmed = value.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === "today") {
+    return utcDayFromMs(nowMs ?? Date.now());
+  }
+  if (lower === "yesterday") {
+    return utcDayFromMs(nowMs ?? Date.now()) - MS_PER_DAY;
+  }
+  const relMatch = trimmed.match(RELATIVE_DATE_RE);
+  if (relMatch) {
+    const sign = relMatch[1] === "-" ? -1 : 1;
+    const amount = Number(relMatch[2]);
+    const unit = relMatch[3].toLowerCase();
+    const baseMs = utcDayFromMs(nowMs ?? Date.now());
+    const baseDate = new Date(baseMs);
+    if (unit === "d") {
+      return baseMs + sign * amount * MS_PER_DAY;
+    }
+    if (unit === "w") {
+      return baseMs + sign * amount * 7 * MS_PER_DAY;
+    }
+    if (unit === "m") {
+      return addUtcMonthsClamped(
+        baseDate.getUTCFullYear(),
+        baseDate.getUTCMonth(),
+        baseDate.getUTCDate(),
+        sign * amount
+      );
+    }
+    if (unit === "y") {
+      return addUtcMonthsClamped(
+        baseDate.getUTCFullYear(),
+        baseDate.getUTCMonth(),
+        baseDate.getUTCDate(),
+        sign * amount * 12
+      );
+    }
+    return null;
+  }
+
   const dateMatch = trimmed.match(DATE_ONLY_RE);
   if (dateMatch) {
     const year = Number(dateMatch[1]);
@@ -85,6 +149,142 @@ export function parseCalendarDateUtc(value: unknown): number | null {
   }
 
   return null;
+}
+
+/**
+ * Extracts and validates a `YYYY-MM-DD` calendar date from a note's basename.
+ */
+export function extractFilenameDateUtc(filePath: string): number | null {
+  const normalized = filePath.replace(/\\/g, "/");
+  const baseName = normalized.split("/").pop() ?? normalized;
+  const stem = baseName.replace(/\.[^.]+$/, "");
+  const match = stem.match(FILENAME_DATE_RE);
+  if (!match) {
+    return null;
+  }
+  return parseCalendarDateUtc(match[1]);
+}
+
+function resolveFrontmatterDateUtc(
+  frontmatter: Record<string, unknown> | undefined,
+  frontmatterField?: string
+): number | null {
+  if (!frontmatter) {
+    return null;
+  }
+  const explicit = frontmatterField?.trim();
+  if (explicit) {
+    return parseCalendarDateUtc(frontmatter[explicit]);
+  }
+  for (const key of AUTO_FRONTMATTER_DATE_FIELDS) {
+    const parsed = parseCalendarDateUtc(frontmatter[key]);
+    if (parsed !== null) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a note's UTC calendar-day timestamp from filename, frontmatter,
+ * file modified time, or the default `auto` fallback ladder:
+ * filename `YYYY-MM-DD` -> frontmatter (`date` / `file-created` / `created`) -> `mtime`.
+ */
+export function resolveNoteDateUtc(params: {
+  filePath: string;
+  frontmatter?: Record<string, unknown>;
+  fileMtime?: number;
+  source?: TimeRangeDateSource;
+  frontmatterField?: string;
+}): number | null {
+  const source = params.source ?? "auto";
+  const mtimeUtc =
+    typeof params.fileMtime === "number" && Number.isFinite(params.fileMtime)
+      ? utcDayFromMs(params.fileMtime)
+      : null;
+
+  if (source === "filename") {
+    return extractFilenameDateUtc(params.filePath);
+  }
+  if (source === "frontmatter") {
+    return resolveFrontmatterDateUtc(params.frontmatter, params.frontmatterField);
+  }
+  if (source === "mtime") {
+    return mtimeUtc;
+  }
+
+  // auto: filename -> frontmatter -> mtime
+  return (
+    extractFilenameDateUtc(params.filePath) ??
+    resolveFrontmatterDateUtc(params.frontmatter, params.frontmatterField) ??
+    mtimeUtc
+  );
+}
+
+/**
+ * Checks whether a note falls within a bulk dry-run `BulkTimeRange`.
+ */
+export function matchesBulkTimeRange(params: {
+  filePath: string;
+  frontmatter?: Record<string, unknown>;
+  fileMtime?: number;
+  range?: BulkTimeRange;
+  nowMs?: number;
+}): boolean {
+  const { range } = params;
+  if (!range || range.preset === "all") {
+    return true;
+  }
+
+  const todayUtc = utcDayFromMs(params.nowMs ?? Date.now());
+  let startUtc: number | null = null;
+  let endUtc: number | null = null;
+
+  switch (range.preset) {
+    case "last_7d":
+      startUtc = todayUtc - 7 * MS_PER_DAY;
+      endUtc = todayUtc;
+      break;
+    case "last_30d":
+      startUtc = todayUtc - 30 * MS_PER_DAY;
+      endUtc = todayUtc;
+      break;
+    case "last_90d":
+      startUtc = todayUtc - 90 * MS_PER_DAY;
+      endUtc = todayUtc;
+      break;
+    case "this_year": {
+      const year = new Date(todayUtc).getUTCFullYear();
+      startUtc = Date.UTC(year, 0, 1);
+      endUtc = Date.UTC(year, 11, 31);
+      break;
+    }
+    case "custom":
+      startUtc = range.from ? parseCalendarDateUtc(range.from, params.nowMs) : null;
+      endUtc = range.to ? parseCalendarDateUtc(range.to, params.nowMs) : null;
+      if (startUtc === null && endUtc === null) {
+        return true;
+      }
+      break;
+  }
+
+  const noteUtc = resolveNoteDateUtc({
+    filePath: params.filePath,
+    frontmatter: params.frontmatter,
+    fileMtime: params.fileMtime,
+    source: range.source,
+    frontmatterField: range.frontmatterField,
+  });
+  if (noteUtc === null) {
+    return false;
+  }
+  if (startUtc !== null && noteUtc < startUtc) {
+    return false;
+  }
+  if (endUtc !== null && noteUtc > endUtc) {
+    return false;
+  }
+  return true;
 }
 
 export function isValuePresent(value: unknown): boolean {
@@ -163,12 +363,46 @@ function scalarEquals(field: string, actual: unknown, expected: FilterScalar): b
   return normalizeToken(field, actual) === normalizeToken(field, expected);
 }
 
+function resolveFilterFieldValue(
+  field: string,
+  context: {
+    filePath: string;
+    frontmatter: Record<string, unknown> | undefined;
+    fileMtime?: number;
+  }
+): unknown {
+  if (field === "$date") {
+    const resolved = resolveNoteDateUtc({
+      filePath: context.filePath,
+      frontmatter: context.frontmatter,
+      fileMtime: context.fileMtime,
+      source: "auto",
+    });
+    return resolved !== null ? new Date(resolved) : undefined;
+  }
+  if (field === "$mtime") {
+    const resolved = resolveNoteDateUtc({
+      filePath: context.filePath,
+      frontmatter: context.frontmatter,
+      fileMtime: context.fileMtime,
+      source: "mtime",
+    });
+    return resolved !== null ? new Date(resolved) : undefined;
+  }
+  if (field === "$filename_date") {
+    const resolved = extractFilenameDateUtc(context.filePath);
+    return resolved !== null ? new Date(resolved) : undefined;
+  }
+  return context.frontmatter?.[field];
+}
+
 function evaluateSingleOperator(
   field: string,
   actual: unknown,
   op: keyof FilterOperatorCondition,
   expected: unknown,
-  mode: "where" | "exclude_where"
+  mode: "where" | "exclude_where",
+  nowMs?: number
 ): boolean {
   const present = isValuePresent(actual);
 
@@ -224,8 +458,8 @@ function evaluateSingleOperator(
     case "on_or_before":
     case "after":
     case "on_or_after": {
-      const actualDate = parseCalendarDateUtc(actual);
-      const expectedDate = parseCalendarDateUtc(expected);
+      const actualDate = parseCalendarDateUtc(actual, nowMs);
+      const expectedDate = parseCalendarDateUtc(expected, nowMs);
       if (actualDate === null || expectedDate === null) {
         return false;
       }
@@ -255,17 +489,22 @@ function evaluateSingleOperator(
 
 function checkWhereClause(
   clause: FilterClause | undefined,
-  frontmatter: Record<string, unknown> | undefined
+  context: {
+    filePath: string;
+    frontmatter: Record<string, unknown> | undefined;
+    fileMtime?: number;
+    nowMs?: number;
+  }
 ): string | null {
   if (!clause) {
     return null;
   }
   for (const [field, condition] of Object.entries(clause)) {
-    const actual = frontmatter?.[field];
+    const actual = resolveFilterFieldValue(field, context);
     for (const [opKey, expected] of Object.entries(condition)) {
       if (expected === undefined) continue;
       const op = opKey as keyof FilterOperatorCondition;
-      if (!evaluateSingleOperator(field, actual, op, expected, "where")) {
+      if (!evaluateSingleOperator(field, actual, op, expected, "where", context.nowMs)) {
         return `failed where ${field}.${op}`;
       }
     }
@@ -275,17 +514,31 @@ function checkWhereClause(
 
 function checkExcludeWhereClause(
   clause: FilterClause | undefined,
-  frontmatter: Record<string, unknown> | undefined
+  context: {
+    filePath: string;
+    frontmatter: Record<string, unknown> | undefined;
+    fileMtime?: number;
+    nowMs?: number;
+  }
 ): string | null {
   if (!clause) {
     return null;
   }
   for (const [field, condition] of Object.entries(clause)) {
-    const actual = frontmatter?.[field];
+    const actual = resolveFilterFieldValue(field, context);
     for (const [opKey, expected] of Object.entries(condition)) {
       if (expected === undefined) continue;
       const op = opKey as keyof FilterOperatorCondition;
-      if (evaluateSingleOperator(field, actual, op, expected, "exclude_where")) {
+      if (
+        evaluateSingleOperator(
+          field,
+          actual,
+          op,
+          expected,
+          "exclude_where",
+          context.nowMs
+        )
+      ) {
         return `matched exclude_where ${field}.${op}`;
       }
     }
@@ -310,8 +563,11 @@ export function evaluateRulesetEligibility(params: {
   ruleset: RulesetConfig;
   globalConfig?: Pick<DecisionsConfig, "exclude" | "where" | "exclude_where">;
   ignoredPath?: string;
+  fileMtime?: number;
+  nowMs?: number;
 }): FilterResult {
-  const { filePath, frontmatter, ruleset, globalConfig, ignoredPath } = params;
+  const { filePath, frontmatter, ruleset, globalConfig, ignoredPath, fileMtime, nowMs } = params;
+  const filterContext = { filePath, frontmatter, fileMtime, nowMs };
 
   if (ignoredPath && normalizePathSimple(filePath) === normalizePathSimple(ignoredPath)) {
     return {
@@ -337,7 +593,7 @@ export function evaluateRulesetEligibility(params: {
 
   const globalExcludeHit = checkExcludeWhereClause(
     globalConfig?.exclude_where,
-    frontmatter
+    filterContext
   );
   if (globalExcludeHit) {
     return { eligible: false, reason: "filtered_out", detail: globalExcludeHit };
@@ -345,18 +601,18 @@ export function evaluateRulesetEligibility(params: {
 
   const rulesetExcludeHit = checkExcludeWhereClause(
     ruleset.exclude_where,
-    frontmatter
+    filterContext
   );
   if (rulesetExcludeHit) {
     return { eligible: false, reason: "filtered_out", detail: rulesetExcludeHit };
   }
 
-  const globalWhereFail = checkWhereClause(globalConfig?.where, frontmatter);
+  const globalWhereFail = checkWhereClause(globalConfig?.where, filterContext);
   if (globalWhereFail) {
     return { eligible: false, reason: "filtered_out", detail: globalWhereFail };
   }
 
-  const rulesetWhereFail = checkWhereClause(ruleset.where, frontmatter);
+  const rulesetWhereFail = checkWhereClause(ruleset.where, filterContext);
   if (rulesetWhereFail) {
     return { eligible: false, reason: "filtered_out", detail: rulesetWhereFail };
   }

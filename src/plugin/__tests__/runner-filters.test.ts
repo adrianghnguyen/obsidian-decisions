@@ -263,6 +263,7 @@ describe("DecisionsRunner filters", () => {
       totalGlobMatched: 5,
       filteredOut: 2,
       optOut: 1,
+      outsideTimeRange: 0,
       eligible: 2,
       samplePaths: ["Notes/keep-1.md", "Notes/keep-2.md"],
     });
@@ -484,5 +485,54 @@ describe("DecisionsRunner filters", () => {
       rulesetId: "fallback",
     });
     expect(resSetting.defaultTriageMode).toBe("apply_best_guess");
+  });
+
+  it("filters preflight counts and sorts bulk dry runs newest-first for time ranges", async () => {
+    const oldNote = makeFile("Daily/2025-01-01.md");
+    const midNote = makeFile("Daily/2026-05-10.md");
+    const newNote = makeFile("Daily/2026-05-20.md");
+    const { runner } = makeHarness([
+      { file: oldNote, content: "Old entry", frontmatter: {} },
+      { file: midNote, content: "Mid entry", frontmatter: {} },
+      { file: newNote, content: "New entry", frontmatter: {} },
+    ]);
+    const config: DecisionsConfig = {
+      rulesets: {
+        daily: {
+          glob: "Daily/*.md",
+          version: 1,
+          fields: { flag: { type: "noul", instructions: "Check?" } },
+        },
+      },
+    };
+
+    const range = {
+      preset: "custom" as const,
+      from: "2026-05-01",
+      to: "2026-05-31",
+      source: "filename" as const,
+    };
+
+    const preflight = runner.getRulesetPreflight(config, "daily", 25, range);
+    expect(preflight).toEqual({
+      totalGlobMatched: 3,
+      filteredOut: 0,
+      optOut: 0,
+      outsideTimeRange: 1,
+      eligible: 2,
+      samplePaths: ["Daily/2026-05-10.md", "Daily/2026-05-20.md"],
+    });
+
+    const bulk = await runner.runBulkDryRun({
+      config,
+      rulesetId: "daily",
+      timeRange: range,
+      limit: 1,
+      force: true,
+    });
+    expect(bulk.skippedFiltered).toBe(1); // 2025-01-01 outside time range
+    expect(bulk.remainingAfterCap).toBe(1); // 2026-05-10 pending after cap
+    expect(bulk.items).toHaveLength(1);
+    expect(bulk.items[0].path).toBe("Daily/2026-05-20.md");
   });
 });

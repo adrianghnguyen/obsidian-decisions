@@ -170,7 +170,7 @@ function validateFilterClause(
           const parsedDate = parseCalendarDateUtc(val);
           if (parsedDate === null) {
             errors.push(
-              `${opPath} must be a valid YYYY-MM-DD or ISO date (got "${String(val)}").`
+              `${opPath} must be a valid YYYY-MM-DD, ISO date, "today", or relative offset like "-30d" (got "${String(val)}").`
             );
           } else {
             cond[op] =

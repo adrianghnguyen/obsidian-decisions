@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { evaluateRulesetEligibility } from "../filter";
+import {
+  evaluateRulesetEligibility,
+  extractFilenameDateUtc,
+  matchesBulkTimeRange,
+  parseCalendarDateUtc,
+  resolveNoteDateUtc,
+} from "../filter";
 import type { DecisionsConfig, RulesetConfig } from "../types";
 
 function makeRuleset(overrides: Partial<RulesetConfig> = {}): RulesetConfig {
@@ -696,6 +702,170 @@ describe("evaluateRulesetEligibility", () => {
           ruleset,
           ignoredPath: "Admin/decision-plugin.md",
         }).eligible
+      ).toBe(false);
+    });
+  });
+
+  describe("relative dates, virtual date keys, and bulk time ranges", () => {
+    const fixedNow = Date.UTC(2026, 11, 21, 15, 0, 0); // 2026-12-21T15:00:00Z
+
+    it("parses relative date expressions against nowMs", () => {
+      expect(parseCalendarDateUtc("today", fixedNow)).toBe(Date.UTC(2026, 11, 21));
+      expect(parseCalendarDateUtc("YESTERDAY", fixedNow)).toBe(Date.UTC(2026, 11, 20));
+      expect(parseCalendarDateUtc("-7d", fixedNow)).toBe(Date.UTC(2026, 11, 14));
+      expect(parseCalendarDateUtc("-2w", fixedNow)).toBe(Date.UTC(2026, 11, 7));
+      expect(parseCalendarDateUtc("-1m", fixedNow)).toBe(Date.UTC(2026, 10, 21));
+      expect(parseCalendarDateUtc("-1y", fixedNow)).toBe(Date.UTC(2025, 11, 21));
+      expect(parseCalendarDateUtc("+3d", fixedNow)).toBe(Date.UTC(2026, 11, 24));
+      expect(parseCalendarDateUtc("2026-02-30", fixedNow)).toBeNull();
+      expect(parseCalendarDateUtc("-7x", fixedNow)).toBeNull();
+    });
+
+    it("extracts valid YYYY-MM-DD dates from filenames and rejects invalid dates", () => {
+      expect(extractFilenameDateUtc("Daily/2026-12-20.md")).toBe(Date.UTC(2026, 11, 20));
+      expect(extractFilenameDateUtc("Notes/2026-05-01 meeting.md")).toBe(
+        Date.UTC(2026, 4, 1)
+      );
+      expect(extractFilenameDateUtc("Daily/2025-02-29.md")).toBeNull();
+      expect(extractFilenameDateUtc("Notes/no-date.md")).toBeNull();
+    });
+
+    it("resolves note dates via auto fallback ladder: filename -> frontmatter -> mtime", () => {
+      const mtime = Date.UTC(2026, 0, 5, 12, 0, 0);
+      expect(
+        resolveNoteDateUtc({
+          filePath: "Daily/2026-12-10.md",
+          frontmatter: { "file-created": "2026-11-01" },
+          fileMtime: mtime,
+        })
+      ).toBe(Date.UTC(2026, 11, 10));
+
+      expect(
+        resolveNoteDateUtc({
+          filePath: "Notes/no-date.md",
+          frontmatter: { "file-created": "2026-11-01" },
+          fileMtime: mtime,
+        })
+      ).toBe(Date.UTC(2026, 10, 1));
+
+      expect(
+        resolveNoteDateUtc({
+          filePath: "Notes/no-date.md",
+          frontmatter: {},
+          fileMtime: mtime,
+        })
+      ).toBe(Date.UTC(2026, 0, 5));
+
+      expect(
+        resolveNoteDateUtc({
+          filePath: "Notes/no-date.md",
+          frontmatter: { custom_dt: "2026-08-15" },
+          fileMtime: mtime,
+          source: "frontmatter",
+          frontmatterField: "custom_dt",
+        })
+      ).toBe(Date.UTC(2026, 7, 15));
+    });
+
+    it("supports $date, $mtime, and $filename_date with relative bounds in where clauses", () => {
+      const rulesetAuto = makeRuleset({ where: { $date: { on_or_after: "-7d" } } });
+      expect(
+        evaluateRulesetEligibility({
+          filePath: "Daily/2026-12-18.md",
+          frontmatter: {},
+          ruleset: rulesetAuto,
+          nowMs: fixedNow,
+        }).eligible
+      ).toBe(true);
+      expect(
+        evaluateRulesetEligibility({
+          filePath: "Daily/2026-12-01.md",
+          frontmatter: {},
+          ruleset: rulesetAuto,
+          nowMs: fixedNow,
+        }).eligible
+      ).toBe(false);
+
+      const rulesetMtime = makeRuleset({ where: { $mtime: { on_or_after: "-3d" } } });
+      expect(
+        evaluateRulesetEligibility({
+          filePath: "Daily/2020-01-01.md",
+          frontmatter: {},
+          ruleset: rulesetMtime,
+          fileMtime: Date.UTC(2026, 11, 20, 8, 0, 0),
+          nowMs: fixedNow,
+        }).eligible
+      ).toBe(true);
+
+      const rulesetFname = makeRuleset({
+        where: { $filename_date: { on_or_after: "2026-12-01" } },
+      });
+      expect(
+        evaluateRulesetEligibility({
+          filePath: "Notes/no-date.md",
+          frontmatter: { "file-created": "2026-12-20" },
+          ruleset: rulesetFname,
+          nowMs: fixedNow,
+        }).eligible
+      ).toBe(false);
+    });
+
+    it("evaluates bulk time-range presets and custom bounds accurately", () => {
+      expect(
+        matchesBulkTimeRange({
+          filePath: "Daily/2026-12-15.md",
+          range: { preset: "last_7d" },
+          nowMs: fixedNow,
+        })
+      ).toBe(true);
+      expect(
+        matchesBulkTimeRange({
+          filePath: "Daily/2026-12-10.md",
+          range: { preset: "last_7d" },
+          nowMs: fixedNow,
+        })
+      ).toBe(false);
+      expect(
+        matchesBulkTimeRange({
+          filePath: "Daily/2026-11-25.md",
+          range: { preset: "last_30d" },
+          nowMs: fixedNow,
+        })
+      ).toBe(true);
+      expect(
+        matchesBulkTimeRange({
+          filePath: "Daily/2026-10-01.md",
+          range: { preset: "last_90d" },
+          nowMs: fixedNow,
+        })
+      ).toBe(true);
+      expect(
+        matchesBulkTimeRange({
+          filePath: "Daily/2026-01-01.md",
+          range: { preset: "this_year" },
+          nowMs: fixedNow,
+        })
+      ).toBe(true);
+      expect(
+        matchesBulkTimeRange({
+          filePath: "Daily/2025-12-31.md",
+          range: { preset: "this_year" },
+          nowMs: fixedNow,
+        })
+      ).toBe(false);
+      expect(
+        matchesBulkTimeRange({
+          filePath: "Daily/2026-05-10.md",
+          range: { preset: "custom", from: "2026-05-01", to: "2026-05-31" },
+          nowMs: fixedNow,
+        })
+      ).toBe(true);
+      expect(
+        matchesBulkTimeRange({
+          filePath: "Daily/2026-06-01.md",
+          range: { preset: "custom", from: "2026-05-01", to: "2026-05-31" },
+          nowMs: fixedNow,
+        })
       ).toBe(false);
     });
   });

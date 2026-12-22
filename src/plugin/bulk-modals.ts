@@ -20,9 +20,12 @@ import {
 } from "../core/evaluator";
 import { stripFrontmatter } from "../core/state";
 import type {
+  BulkTimeRange,
   DecisionsConfig,
   ExistingValueMode,
   FieldEvaluation,
+  TimeRangeDateSource,
+  TimeRangePreset,
   TriageMode,
 } from "../core/types";
 import type {
@@ -69,6 +72,7 @@ export interface BulkRunOptions {
   force: boolean;
   existingMode: ExistingValueMode;
   triageMode: TriageMode;
+  timeRange?: BulkTimeRange;
 }
 
 const TRIAGE_MODE_OPTIONS: ReadonlyArray<{
@@ -175,6 +179,36 @@ export class BulkRunConfigModal extends Modal {
   private existingMode: ExistingValueMode = "respect_rules";
   private triageMode: TriageMode;
   private triageModeTouched = false;
+  private timeRangePreset: TimeRangePreset = "all";
+  private customFrom = "";
+  private customTo = "";
+  private dateSource: TimeRangeDateSource = "auto";
+  private dateFrontmatterField = "file-created";
+
+  private buildTimeRange(): BulkTimeRange | undefined {
+    if (this.timeRangePreset === "all") {
+      return undefined;
+    }
+    return {
+      preset: this.timeRangePreset,
+      from: this.timeRangePreset === "custom" ? this.customFrom || undefined : undefined,
+      to: this.timeRangePreset === "custom" ? this.customTo || undefined : undefined,
+      source: this.dateSource,
+      frontmatterField:
+        this.dateSource === "frontmatter"
+          ? this.dateFrontmatterField.trim() || undefined
+          : undefined,
+    };
+  }
+
+  private isInvalidCustomRange(): boolean {
+    return (
+      this.timeRangePreset === "custom" &&
+      this.customFrom !== "" &&
+      this.customTo !== "" &&
+      this.customFrom > this.customTo
+    );
+  }
 
   constructor(
     app: App,
@@ -226,9 +260,12 @@ export class BulkRunConfigModal extends Modal {
       : "Run dry run across notes";
     contentEl.createEl("h2", { text: title });
 
+    const activeTimeRange = this.buildTimeRange();
     const preflight = this.runner.getRulesetPreflight(
       this.config,
-      this.selectedRulesetId || undefined
+      this.selectedRulesetId || undefined,
+      25,
+      activeTimeRange
     );
     const funnel = contentEl.createDiv({ cls: "decisions-preflight-funnel" });
     funnel.createDiv({
@@ -238,6 +275,9 @@ export class BulkRunConfigModal extends Modal {
     const skippedParts: string[] = [];
     if (preflight.filteredOut > 0) {
       skippedParts.push(`${preflight.filteredOut} excluded by filters`);
+    }
+    if (preflight.outsideTimeRange > 0) {
+      skippedParts.push(`${preflight.outsideTimeRange} outside time range`);
     }
     if (preflight.optOut > 0) {
       skippedParts.push(`${preflight.optOut} opted out`);
@@ -321,6 +361,106 @@ export class BulkRunConfigModal extends Modal {
       });
 
     new Setting(contentEl)
+      .setName("Time range")
+      .setDesc(
+        "Limit this dry run to notes within a date window. Capped runs pick the newest notes in the range first."
+      )
+      .addDropdown((dropdown) => {
+        dropdown
+          .addOption("all", "All time")
+          .addOption("last_7d", "Last 7 days")
+          .addOption("last_30d", "Last 30 days")
+          .addOption("last_90d", "Last 90 days")
+          .addOption("this_year", "This year")
+          .addOption("custom", "Custom range…")
+          .setValue(this.timeRangePreset)
+          .onChange((value) => {
+            this.timeRangePreset = value as TimeRangePreset;
+            this.render();
+          });
+      });
+
+    if (this.timeRangePreset === "custom") {
+      const rangeRow = contentEl.createDiv({ cls: "decisions-date-range-row" });
+
+      const fromGroup = rangeRow.createDiv({ cls: "decisions-date-input-group" });
+      fromGroup.createEl("label", {
+        text: "From",
+        attr: { for: "decisions-range-from" },
+      });
+      const fromInput = fromGroup.createEl("input", {
+        type: "date",
+        attr: { id: "decisions-range-from", value: this.customFrom },
+      });
+      fromInput.addEventListener("change", () => {
+        this.customFrom = fromInput.value;
+        this.render();
+      });
+
+      const toGroup = rangeRow.createDiv({ cls: "decisions-date-input-group" });
+      toGroup.createEl("label", {
+        text: "To",
+        attr: { for: "decisions-range-to" },
+      });
+      const toInput = toGroup.createEl("input", {
+        type: "date",
+        attr: { id: "decisions-range-to", value: this.customTo },
+      });
+      toInput.addEventListener("change", () => {
+        this.customTo = toInput.value;
+        this.render();
+      });
+
+      if (this.isInvalidCustomRange()) {
+        contentEl.createDiv({
+          cls: "decisions-warning-box",
+          text: `"From" date (${this.customFrom}) must be on or before "To" date (${this.customTo}).`,
+        });
+      }
+    }
+
+    if (this.timeRangePreset !== "all") {
+      const dateSourceSetting = new Setting(contentEl)
+        .setName("Date source")
+        .setDesc(
+          this.dateSource === "auto"
+            ? "Checks filename YYYY-MM-DD first, then frontmatter (date / file-created / created), then file modified time."
+            : this.dateSource === "filename"
+              ? "Only matches notes with a YYYY-MM-DD date in the filename."
+              : this.dateSource === "frontmatter"
+                ? "Reads a specific date property from frontmatter."
+                : "Uses each note's file modified timestamp."
+        )
+        .addDropdown((dropdown) => {
+          dropdown
+            .addOption("auto", "Auto (filename → frontmatter → modified)")
+            .addOption("filename", "Filename date (YYYY-MM-DD)")
+            .addOption("frontmatter", "Frontmatter property")
+            .addOption("mtime", "File modified time")
+            .setValue(this.dateSource)
+            .onChange((value) => {
+              this.dateSource = value as TimeRangeDateSource;
+              this.render();
+            });
+        });
+
+      if (this.dateSource === "frontmatter") {
+        dateSourceSetting.addText((text) =>
+          text
+            .setPlaceholder("file-created")
+            .setValue(this.dateFrontmatterField)
+            .onChange((value) => {
+              this.dateFrontmatterField = value.trim();
+            })
+        );
+        const inputEl = dateSourceSetting.controlEl.querySelector("input");
+        if (inputEl) {
+          inputEl.addEventListener("change", () => this.render());
+        }
+      }
+    }
+
+    new Setting(contentEl)
       .setName("Re-check already processed notes")
       .setDesc(
         "Include notes that were already checked before or edited recently. Does not overwrite existing property values on its own."
@@ -382,7 +522,7 @@ export class BulkRunConfigModal extends Modal {
       text: "Run dry run sample",
       cls: "mod-cta",
     });
-    startBtn.disabled = preflight.eligible === 0;
+    startBtn.disabled = preflight.eligible === 0 || this.isInvalidCustomRange();
     startBtn.addEventListener("click", () => {
       const opts: BulkRunOptions = {
         rulesetId: this.selectedRulesetId || undefined,
@@ -391,6 +531,7 @@ export class BulkRunConfigModal extends Modal {
         force: this.force,
         existingMode: this.existingMode,
         triageMode: this.triageMode,
+        timeRange: this.buildTimeRange(),
       };
       this.close();
       this.onStart(opts);
@@ -459,6 +600,7 @@ export class BulkDryRunProgressModal extends Modal {
         force: this.options.force,
         existingMode: this.options.existingMode,
         triageMode: this.options.triageMode,
+        timeRange: this.options.timeRange,
         config: this.config,
         signal: this.abortController.signal,
         onProgress: (p) => {

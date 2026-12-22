@@ -6,7 +6,12 @@ import {
   evaluateRulesetResponse,
   resolveFieldsFilterSet,
 } from "../core/evaluator";
-import { evaluateRulesetEligibility, type FilterSkipReason } from "../core/filter";
+import {
+  evaluateRulesetEligibility,
+  matchesBulkTimeRange,
+  resolveNoteDateUtc,
+  type FilterSkipReason,
+} from "../core/filter";
 import { matchGlob } from "../core/glob";
 import {
   parseRulesetDocument,
@@ -19,6 +24,7 @@ import {
   stripFrontmatter,
 } from "../core/state";
 import type {
+  BulkTimeRange,
   DecisionsConfig,
   EvaluationPlan,
   ExistingValueMode,
@@ -106,6 +112,7 @@ export interface RulesetPreflightStats {
   totalGlobMatched: number;
   filteredOut: number;
   optOut: number;
+  outsideTimeRange: number;
   eligible: number;
   samplePaths: string[];
 }
@@ -260,6 +267,7 @@ export class DecisionsRunner {
           ruleset,
           globalConfig: config,
           ignoredPath: rulesetPath,
+          fileMtime: file.stat.mtime,
         });
         if (!eligibility.eligible) {
           filteredRulesets.push({
@@ -464,13 +472,15 @@ export class DecisionsRunner {
   getRulesetPreflight(
     config: DecisionsConfig,
     rulesetId?: string,
-    maxSamples = 25
+    maxSamples = 25,
+    timeRange?: BulkTimeRange
   ): RulesetPreflightStats {
     const rulesetPath = this.getSettings().rulesetPath;
     const stats: RulesetPreflightStats = {
       totalGlobMatched: 0,
       filteredOut: 0,
       optOut: 0,
+      outsideTimeRange: 0,
       eligible: 0,
       samplePaths: [],
     };
@@ -498,11 +508,26 @@ export class DecisionsRunner {
           ruleset,
           globalConfig: config,
           ignoredPath: rulesetPath,
+          fileMtime: file.stat.mtime,
         }).eligible
       );
 
       if (!anyEligible) {
         stats.filteredOut += 1;
+        continue;
+      }
+
+      if (
+        timeRange &&
+        timeRange.preset !== "all" &&
+        !matchesBulkTimeRange({
+          filePath: file.path,
+          frontmatter,
+          fileMtime: file.stat.mtime,
+          range: timeRange,
+        })
+      ) {
+        stats.outsideTimeRange += 1;
         continue;
       }
 
@@ -549,6 +574,7 @@ export class DecisionsRunner {
             ruleset,
             globalConfig: config,
             ignoredPath: rulesetPath,
+            fileMtime: file.stat.mtime,
           });
           if (!eligibility.eligible) {
             activeState = "filtered_out";
@@ -590,6 +616,7 @@ export class DecisionsRunner {
     fieldsFilter?: string[];
     existingMode?: ExistingValueMode;
     triageMode?: TriageMode;
+    timeRange?: BulkTimeRange;
     respectOptOut?: boolean;
     limit?: number;
     force?: boolean;
@@ -623,6 +650,31 @@ export class DecisionsRunner {
       }
       return matched.length > 0;
     });
+
+    if (options?.timeRange && options.timeRange.preset !== "all") {
+      const range = options.timeRange;
+      matchedFiles.sort((a, b) => {
+        const fmA = this.app.metadataCache.getFileCache(a)?.frontmatter;
+        const fmB = this.app.metadataCache.getFileCache(b)?.frontmatter;
+        const dateA =
+          resolveNoteDateUtc({
+            filePath: a.path,
+            frontmatter: fmA,
+            fileMtime: a.stat.mtime,
+            source: range.source,
+            frontmatterField: range.frontmatterField,
+          }) ?? a.stat.mtime;
+        const dateB =
+          resolveNoteDateUtc({
+            filePath: b.path,
+            frontmatter: fmB,
+            fileMtime: b.stat.mtime,
+            source: range.source,
+            frontmatterField: range.frontmatterField,
+          }) ?? b.stat.mtime;
+        return dateB - dateA;
+      });
+    }
 
     const defaultTriageMode: TriageMode =
       options?.triageMode ??
@@ -692,9 +744,24 @@ export class DecisionsRunner {
           ruleset,
           globalConfig: config,
           ignoredPath: rulesetPath,
+          fileMtime: file.stat.mtime,
         }).eligible
       );
       if (eligibleMatched.length === 0) {
+        result.skippedFiltered += 1;
+        continue;
+      }
+
+      if (
+        options?.timeRange &&
+        options.timeRange.preset !== "all" &&
+        !matchesBulkTimeRange({
+          filePath: file.path,
+          frontmatter: frontmatterSnapshot,
+          fileMtime: file.stat.mtime,
+          range: options.timeRange,
+        })
+      ) {
         result.skippedFiltered += 1;
         continue;
       }

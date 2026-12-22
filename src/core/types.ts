@@ -7,6 +7,28 @@ export type ExistingValueMode =
   | "review_overwrites"
   | "overwrite_changed";
 
+export type TimeRangePreset =
+  | "all"
+  | "last_7d"
+  | "last_30d"
+  | "last_90d"
+  | "this_year"
+  | "custom";
+
+export type TimeRangeDateSource =
+  | "auto"
+  | "filename"
+  | "frontmatter"
+  | "mtime";
+
+export interface BulkTimeRange {
+  preset: TimeRangePreset;
+  from?: string;
+  to?: string;
+  source?: TimeRangeDateSource;
+  frontmatterField?: string;
+}
+
 export interface NoulFieldCriteria {
   true_description?: string;
   false_description?: string;
