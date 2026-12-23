@@ -198,6 +198,7 @@ export type ActiveRulesetState =
 
 export interface ActiveRulesetStatus {
   rulesetId: string;
+  description?: string;
   version: number;
   glob: string;
   activeState: ActiveRulesetState;
@@ -967,6 +968,7 @@ export class DecisionsRunner {
 
       statuses.push({
         rulesetId,
+        ...(ruleset.description ? { description: ruleset.description } : {}),
         version: ruleset.version,
         glob: ruleset.glob,
         activeState,
