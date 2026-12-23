@@ -1,5 +1,9 @@
 import { TFile, type App } from "obsidian";
 import {
+  AdaptiveConcurrencyPool,
+  type AdaptivePoolOptions,
+} from "../core/concurrency";
+import {
   DecisionsAbortError,
   DecisionsApiError,
   DecisionsClient,
@@ -43,7 +47,11 @@ import type {
   RulesetConfig,
   TriageMode,
 } from "../core/types";
-import { resolveApiKey, type DecisionsPluginSettings } from "./settings";
+import {
+  resolveApiKey,
+  resolveBulkConcurrency,
+  type DecisionsPluginSettings,
+} from "./settings";
 import { createObsidianTransport } from "./transport";
 import { applyEvaluationPlan } from "./vault-applier";
 
@@ -121,6 +129,7 @@ export interface BulkDryRunProgress {
   evaluated: number;
   cap: number | null;
   currentPath: string;
+  activeConcurrency?: number;
 }
 
 export interface BulkDryRunResult {
@@ -183,6 +192,7 @@ export interface BulkApplyRunProgress {
   errors: number;
   cap: number | null;
   currentPath: string;
+  activeConcurrency?: number;
 }
 
 export interface BulkApplyRunSummary {
@@ -193,6 +203,7 @@ export interface BulkApplyRunSummary {
   skippedOptOut: number;
   skippedFiltered: number;
   skippedExcluded: number;
+  remainingUnprocessed?: number;
   cancelled: boolean;
   stoppedReason?: BulkStoppedReason;
   errors: Array<{ path: string; message: string }>;
@@ -277,16 +288,21 @@ export class DecisionsRunner {
   private readonly getSettings: () => DecisionsPluginSettings;
   private readonly transport = createObsidianTransport();
   private readonly retryOptions?: DecisionsRetryOptions;
+  private readonly poolOptions?: Pick<AdaptivePoolOptions, "now" | "sleep">;
   private readonly configRuleHashes = new WeakMap<DecisionsConfig, Map<string, string>>();
 
   constructor(
     app: App,
     getSettings: () => DecisionsPluginSettings,
-    options?: { retry?: DecisionsRetryOptions }
+    options?: {
+      retry?: DecisionsRetryOptions;
+      pool?: Pick<AdaptivePoolOptions, "now" | "sleep">;
+    }
   ) {
     this.app = app;
     this.getSettings = getSettings;
     this.retryOptions = options?.retry;
+    this.poolOptions = options?.pool;
   }
 
   getCachedRuleHashes(config: DecisionsConfig): Map<string, string> | undefined {
@@ -870,6 +886,7 @@ export class DecisionsRunner {
     includeRuleChanged?: boolean;
     force?: boolean;
     config?: DecisionsConfig;
+    concurrency?: number;
     signal?: AbortSignal;
     onProgress?: (progress: BulkDryRunProgress) => void;
     onRetry?: (event: BulkRetryEvent) => void;
@@ -958,7 +975,13 @@ export class DecisionsRunner {
       errors: [],
     };
     let consecutiveTransientFailures = 0;
+    const pendingEntries: Array<{
+      file: TFile;
+      frontmatterSnapshot: Record<string, unknown>;
+    }> = [];
+    const rulesetPath = settings.rulesetPath;
 
+    // Stage 1: local pre-filter so we know the exact pending count & preserve order
     for (let i = 0; i < matchedFiles.length; i += 1) {
       if (options?.signal?.aborted) {
         result.cancelled = true;
@@ -966,13 +989,15 @@ export class DecisionsRunner {
       }
 
       const file = matchedFiles[i];
-      options?.onProgress?.({
-        scanned: i + 1,
-        totalCandidates: matchedFiles.length,
-        evaluated: result.items.length,
-        cap,
-        currentPath: file.path,
-      });
+      if (i === 0 || (i + 1) % 25 === 0 || i + 1 === matchedFiles.length) {
+        options?.onProgress?.({
+          scanned: i + 1,
+          totalCandidates: matchedFiles.length,
+          evaluated: 0,
+          cap,
+          currentPath: file.path,
+        });
+      }
 
       if (!options?.force && cooldownMs > 0 && now - file.stat.mtime < cooldownMs) {
         result.skippedCooldown += 1;
@@ -996,8 +1021,6 @@ export class DecisionsRunner {
         continue;
       }
 
-      // Check path/frontmatter filters synchronously before reading body or consuming cap
-      const rulesetPath = this.getSettings().rulesetPath;
       const eligibleMatched = matched.filter(([, ruleset]) =>
         evaluateRulesetEligibility({
           filePath: file.path,
@@ -1027,7 +1050,6 @@ export class DecisionsRunner {
         continue;
       }
 
-      // Check stamps locally before hitting the API or consuming the batch cap
       const content = await this.app.vault.cachedRead(file);
       const bodyHash = await hashBody(content);
       let sawRuleChanged = false;
@@ -1054,13 +1076,54 @@ export class DecisionsRunner {
         continue;
       }
 
-      if (cap !== null && result.items.length >= cap) {
+      if (cap !== null && pendingEntries.length >= cap) {
         result.remainingAfterCap += 1;
         continue;
       }
 
+      pendingEntries.push({ file, frontmatterSnapshot });
+    }
+
+    if (result.cancelled || pendingEntries.length === 0) {
+      return result;
+    }
+
+    // Stage 2: bounded adaptive API evaluation preserving deterministic order
+    const maxConcurrency =
+      options?.concurrency !== undefined && options.concurrency >= 1
+        ? Math.floor(options.concurrency)
+        : resolveBulkConcurrency(pendingEntries.length, settings);
+
+    let evaluatedCount = 0;
+    let lastPath = pendingEntries[0].file.path;
+
+    const emitStage2Progress = (currentPath: string, activeConcurrency: number) => {
+      lastPath = currentPath;
+      options?.onProgress?.({
+        scanned: matchedFiles.length,
+        totalCandidates: matchedFiles.length,
+        evaluated: evaluatedCount,
+        cap,
+        currentPath,
+        activeConcurrency,
+      });
+    };
+
+    const pool = new AdaptiveConcurrencyPool({
+      maxConcurrency,
+      signal: options?.signal,
+      now: this.poolOptions?.now,
+      sleep: this.poolOptions?.sleep,
+      onConcurrencyChange: (activeLimit) => {
+        emitStage2Progress(lastPath, activeLimit);
+      },
+    });
+
+    emitStage2Progress(pendingEntries[0].file.path, pool.activeLimit);
+
+    const ordered = await pool.run(pendingEntries, async (entry, _index, signal) => {
       try {
-        const evalResult = await this.evaluateFile(file, {
+        const evalResult = await this.evaluateFile(entry.file, {
           force: options?.force,
           respectOptOut: options?.respectOptOut,
           includeRuleChanged,
@@ -1068,18 +1131,24 @@ export class DecisionsRunner {
           existingMode,
           rulesetId: options?.rulesetId,
           config,
-          signal: options?.signal,
-          onRetry: options?.onRetry
-            ? (info) => options.onRetry?.({ ...info, path: file.path })
-            : undefined,
+          signal,
+          onRetry: (info) => {
+            if (info.reason === "rate_limit") {
+              pool.notifyRateLimit(info.delayMs);
+            }
+            options?.onRetry?.({ ...info, path: entry.file.path });
+          },
         });
 
         if (evalResult.plans.length === 0) {
+          pool.notifySuccess();
           result.skippedUpToDate += 1;
-          continue;
+          emitStage2Progress(entry.file.path, pool.activeLimit);
+          return undefined;
         }
 
         consecutiveTransientFailures = 0;
+        pool.notifySuccess();
 
         let fieldUpdateCount = 0;
         let tagAddCount = 0;
@@ -1120,11 +1189,11 @@ export class DecisionsRunner {
           }
         }
 
-        result.items.push({
-          file,
-          path: file.path,
-          mtimeAtDryRun: file.stat.mtime,
-          frontmatterSnapshot,
+        const item: DryRunFileItem = {
+          file: entry.file,
+          path: entry.file.path,
+          mtimeAtDryRun: entry.file.stat.mtime,
+          frontmatterSnapshot: entry.frontmatterSnapshot,
           plans: evalResult.plans,
           fieldUpdateCount,
           tagAddCount,
@@ -1133,21 +1202,38 @@ export class DecisionsRunner {
           hasWouldChange,
           hasAboveThreshold,
           hasChanges,
-        });
+        };
+
+        evaluatedCount += 1;
+        emitStage2Progress(entry.file.path, pool.activeLimit);
+        return item;
       } catch (err) {
-        if (err instanceof DecisionsAbortError || options?.signal?.aborted) {
-          result.cancelled = true;
-          break;
+        if (err instanceof DecisionsAbortError || options?.signal?.aborted || pool.signal.aborted) {
+          if (options?.signal?.aborted) {
+            result.cancelled = true;
+          }
+          return undefined;
         }
         const message = err instanceof Error ? err.message : String(err);
-        result.errors.push({ path: file.path, message });
+        result.errors.push({ path: entry.file.path, message });
         const stopCheck = classifyBulkStopError(err, consecutiveTransientFailures);
         consecutiveTransientFailures = stopCheck.nextConsecutiveTransientFailures;
-        if (stopCheck.stoppedReason) {
+        if (stopCheck.stoppedReason && !result.stoppedReason) {
           result.stoppedReason = stopCheck.stoppedReason;
-          break;
+          pool.abortRun();
         }
+        return undefined;
       }
+    });
+
+    for (const item of ordered) {
+      if (item !== undefined) {
+        result.items.push(item);
+      }
+    }
+
+    if (options?.signal?.aborted && !result.stoppedReason) {
+      result.cancelled = true;
     }
 
     return result;
@@ -1200,6 +1286,7 @@ export class DecisionsRunner {
     limit?: number;
     force?: boolean;
     config?: DecisionsConfig;
+    concurrency?: number;
     signal?: AbortSignal;
     onProgress?: (progress: BulkApplyRunProgress) => void;
     onRetry?: (event: BulkRetryEvent) => void;
@@ -1287,34 +1374,37 @@ export class DecisionsRunner {
         options.fieldThresholdOverrides.size > 0);
 
     const rulesetPath = settings.rulesetPath;
+    const totalSkipped = () =>
+      summary.skippedUpToDate +
+      summary.skippedRuleChanged +
+      summary.skippedCooldown +
+      summary.skippedOptOut +
+      summary.skippedFiltered +
+      summary.skippedExcluded;
 
+    // Stage 1: local pre-filter so we know the exact pending count & respect cap cleanly
+    const pendingFiles: TFile[] = [];
     for (let i = 0; i < matchedFiles.length; i += 1) {
       if (options?.signal?.aborted) {
         summary.cancelled = true;
         break;
       }
-      if (cap !== null && summary.applied >= cap) {
+      if (cap !== null && pendingFiles.length >= cap) {
         break;
       }
 
       const file = matchedFiles[i];
-      const totalSkipped = () =>
-        summary.skippedUpToDate +
-        summary.skippedRuleChanged +
-        summary.skippedCooldown +
-        summary.skippedOptOut +
-        summary.skippedFiltered +
-        summary.skippedExcluded;
-
-      options?.onProgress?.({
-        scanned: i + 1,
-        totalCandidates: matchedFiles.length,
-        applied: summary.applied,
-        skipped: totalSkipped(),
-        errors: summary.errors.length,
-        cap,
-        currentPath: file.path,
-      });
+      if (i === 0 || (i + 1) % 25 === 0 || i + 1 === matchedFiles.length) {
+        options?.onProgress?.({
+          scanned: i + 1,
+          totalCandidates: matchedFiles.length,
+          applied: 0,
+          skipped: totalSkipped(),
+          errors: 0,
+          cap,
+          currentPath: file.path,
+        });
+      }
 
       if (options?.signal?.aborted) {
         summary.cancelled = true;
@@ -1403,6 +1493,52 @@ export class DecisionsRunner {
         continue;
       }
 
+      pendingFiles.push(file);
+    }
+
+    if (summary.cancelled || pendingFiles.length === 0) {
+      if (summary.cancelled) {
+        summary.remainingUnprocessed = pendingFiles.length;
+      }
+      return summary;
+    }
+
+    // Stage 2: parallel API evaluation + strictly serialized frontmatter writes
+    const maxConcurrency =
+      options?.concurrency !== undefined && options.concurrency >= 1
+        ? Math.floor(options.concurrency)
+        : resolveBulkConcurrency(pendingFiles.length, settings);
+
+    let lastPath = pendingFiles[0].path;
+    const emitStage2Progress = (currentPath: string, activeConcurrency: number) => {
+      lastPath = currentPath;
+      options?.onProgress?.({
+        scanned: matchedFiles.length,
+        totalCandidates: matchedFiles.length,
+        applied: summary.applied,
+        skipped: totalSkipped(),
+        errors: summary.errors.length,
+        cap,
+        currentPath,
+        activeConcurrency,
+      });
+    };
+
+    const pool = new AdaptiveConcurrencyPool({
+      maxConcurrency,
+      signal: options?.signal,
+      now: this.poolOptions?.now,
+      sleep: this.poolOptions?.sleep,
+      onConcurrencyChange: (activeLimit) => {
+        emitStage2Progress(lastPath, activeLimit);
+      },
+    });
+
+    emitStage2Progress(pendingFiles[0].path, pool.activeLimit);
+
+    let writeChain: Promise<void> = Promise.resolve();
+
+    await pool.run(pendingFiles, async (file, _index, signal) => {
       try {
         const evalResult = await this.evaluateFile(file, {
           force: options?.force,
@@ -1412,18 +1548,24 @@ export class DecisionsRunner {
           existingMode: effectiveExistingMode,
           rulesetId: options?.rulesetId,
           config,
-          signal: options?.signal,
-          onRetry: options?.onRetry
-            ? (info) => options.onRetry?.({ ...info, path: file.path })
-            : undefined,
+          signal,
+          onRetry: (info) => {
+            if (info.reason === "rate_limit") {
+              pool.notifyRateLimit(info.delayMs);
+            }
+            options?.onRetry?.({ ...info, path: file.path });
+          },
         });
 
         if (evalResult.plans.length === 0) {
+          pool.notifySuccess();
           summary.skippedUpToDate += 1;
-          continue;
+          emitStage2Progress(file.path, pool.activeLimit);
+          return;
         }
 
         consecutiveTransientFailures = 0;
+        pool.notifySuccess();
 
         let plans = hasThresholdOverrides
           ? applyThresholdOverride(
@@ -1438,22 +1580,60 @@ export class DecisionsRunner {
           ? applyTriageMode(plans, options.triageMode)
           : applyDefaultTriageModes(plans);
 
-        await this.applyPlans(file, plans);
-        summary.applied += 1;
-      } catch (err) {
-        if (err instanceof DecisionsAbortError || options?.signal?.aborted) {
+        if (options?.signal?.aborted) {
           summary.cancelled = true;
-          break;
+          return;
+        }
+
+        let writeError: unknown;
+        const writeTask = writeChain.then(async () => {
+          if (options?.signal?.aborted) {
+            summary.cancelled = true;
+            return;
+          }
+          try {
+            await this.applyPlans(file, plans);
+            summary.applied += 1;
+            emitStage2Progress(file.path, pool.activeLimit);
+          } catch (err) {
+            writeError = err;
+          }
+        });
+        writeChain = writeTask;
+        await writeTask;
+
+        if (writeError !== undefined) {
+          throw writeError;
+        }
+      } catch (err) {
+        if (err instanceof DecisionsAbortError || options?.signal?.aborted || pool.signal.aborted) {
+          if (options?.signal?.aborted) {
+            summary.cancelled = true;
+          }
+          return;
         }
         const message = err instanceof Error ? err.message : String(err);
         summary.errors.push({ path: file.path, message });
         const stopCheck = classifyBulkStopError(err, consecutiveTransientFailures);
         consecutiveTransientFailures = stopCheck.nextConsecutiveTransientFailures;
-        if (stopCheck.stoppedReason) {
+        if (stopCheck.stoppedReason && !summary.stoppedReason) {
           summary.stoppedReason = stopCheck.stoppedReason;
-          break;
+          pool.abortRun();
         }
       }
+    });
+
+    await writeChain;
+
+    if (options?.signal?.aborted && !summary.stoppedReason) {
+      summary.cancelled = true;
+    }
+
+    if (summary.stoppedReason || summary.cancelled) {
+      summary.remainingUnprocessed = Math.max(
+        0,
+        pendingFiles.length - summary.applied - summary.skippedUpToDate - summary.errors.length
+      );
     }
 
     return summary;

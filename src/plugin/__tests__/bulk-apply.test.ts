@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TFile, type App } from "obsidian";
+import { type AdaptivePoolOptions } from "../../core/concurrency";
 import { type DecisionsRetryOptions } from "../../core/decisions-client";
 import { formatStateStamp, hashBody, hashRuleset } from "../../core/state";
 import type { DecisionsConfig } from "../../core/types";
 import { DecisionsRunner } from "../runner";
 import {
   createStarterRuleset,
+  resolveBulkConcurrency,
   STARTER_RULESET_MARKDOWN,
   STARTER_RULESET_YAML,
   type DecisionsPluginSettings,
@@ -28,7 +30,9 @@ function makeFile(path: string, mtime = 1_000): TFile {
 
 function makeHarness(
   files: Array<{ file: TFile; frontmatter?: Record<string, unknown>; content?: string }>,
-  retry?: DecisionsRetryOptions
+  retry?: DecisionsRetryOptions,
+  settingsOverrides?: Partial<DecisionsPluginSettings>,
+  pool?: Pick<AdaptivePoolOptions, "now" | "sleep">
 ) {
   const fileMap = new Map(files.map((f) => [f.file.path, f]));
   const writtenFrontmatters = new Map<string, Record<string, unknown>>();
@@ -42,6 +46,11 @@ function makeHarness(
       const fm = writtenFrontmatters.get(file.path) ?? {};
       fn(fm);
       writtenFrontmatters.set(file.path, fm);
+      // Keep metadataCache view in sync with written frontmatter for resume tests
+      const entry = fileMap.get(file.path);
+      if (entry) {
+        entry.frontmatter = { ...fm };
+      }
     }
   );
 
@@ -72,11 +81,18 @@ function makeHarness(
     requireBulkApproval: true,
     defaultBulkBatchLimit: 10,
     defaultTriageMode: "skip_flags",
+    bulkConcurrency: "auto",
+    bulkParallelThreshold: 200,
     debugMode: false,
+    ...(settingsOverrides ?? {}),
   };
 
-  const runner = new DecisionsRunner(app, () => settings, retry ? { retry } : undefined);
-  return { runner, app, cachedRead, processFrontMatter, writtenFrontmatters };
+  const runner = new DecisionsRunner(
+    app,
+    () => settings,
+    retry || pool ? { retry, pool } : undefined
+  );
+  return { runner, app, cachedRead, processFrontMatter, writtenFrontmatters, settings };
 }
 
 describe("createStarterRuleset", () => {
@@ -653,5 +669,268 @@ describe("DecisionsRunner graceful failure & early-stop", () => {
     expect(result.cancelled).toBe(true);
     expect(result.errors).toHaveLength(0);
     expect(result.stoppedReason).toBeUndefined();
+  });
+});
+
+describe("resolveBulkConcurrency & parallel bulk runs", () => {
+  const fastRetry: DecisionsRetryOptions = {
+    maxRetries: 2,
+    baseDelayMs: 0,
+    maxDelayMs: 0,
+    sleep: async () => {},
+    random: () => 0,
+  };
+
+  const baseConfig: DecisionsConfig = {
+    rulesets: {
+      demo: {
+        glob: "Notes/**/*.md",
+        version: 1,
+        auto_apply_threshold: 0.8,
+        fields: {
+          flag: {
+            type: "noul",
+            instructions: "Check?",
+            write_mode: "fill_if_empty",
+          },
+        },
+      },
+    },
+  };
+
+  const okRes = {
+    status: 200,
+    text: JSON.stringify({
+      answers: { flag: { type: "noul", noul: 0.9, confidence: 0.9 } },
+    }),
+  };
+
+  beforeEach(() => {
+    mockTransport.mockReset();
+  });
+
+  it("resolves auto threshold and fixed concurrency values accurately", () => {
+    expect(
+      resolveBulkConcurrency(199, { bulkConcurrency: "auto", bulkParallelThreshold: 200 })
+    ).toBe(1);
+    expect(
+      resolveBulkConcurrency(200, { bulkConcurrency: "auto", bulkParallelThreshold: 200 })
+    ).toBe(4);
+    expect(
+      resolveBulkConcurrency(50, { bulkConcurrency: "auto", bulkParallelThreshold: 50 })
+    ).toBe(4);
+    expect(
+      resolveBulkConcurrency(1, { bulkConcurrency: "8", bulkParallelThreshold: 200 })
+    ).toBe(8);
+    expect(
+      resolveBulkConcurrency(500, { bulkConcurrency: "1", bulkParallelThreshold: 200 })
+    ).toBe(1);
+  });
+
+  it("switches from sequential to 4 parallel workers when pending notes reach threshold", async () => {
+    const files = [1, 2, 3, 4, 5].map((n) => makeFile(`Notes/${n}.md`));
+
+    let activeSeq = 0;
+    let maxSeq = 0;
+    mockTransport.mockImplementation(async () => {
+      activeSeq += 1;
+      maxSeq = Math.max(maxSeq, activeSeq);
+      await new Promise((r) => setTimeout(r, 5));
+      activeSeq -= 1;
+      return okRes;
+    });
+
+    const seqHarness = makeHarness(
+      files.map((file) => ({ file })),
+      fastRetry,
+      { bulkConcurrency: "auto", bulkParallelThreshold: 6 }
+    );
+    await seqHarness.runner.runBulkDryRun({ config: baseConfig });
+    expect(maxSeq).toBe(1);
+
+    let activePar = 0;
+    let maxPar = 0;
+    mockTransport.mockImplementation(async () => {
+      activePar += 1;
+      maxPar = Math.max(maxPar, activePar);
+      await new Promise((r) => setTimeout(r, 15));
+      activePar -= 1;
+      return okRes;
+    });
+
+    const parHarness = makeHarness(
+      files.map((file) => ({ file })),
+      fastRetry,
+      { bulkConcurrency: "auto", bulkParallelThreshold: 5 }
+    );
+    await parHarness.runner.runBulkDryRun({ config: baseConfig });
+    expect(maxPar).toBe(4);
+  });
+
+  it("preserves deterministic input order in parallel runBulkDryRun under reversed latency", async () => {
+    const files = [1, 2, 3, 4, 5, 6].map((n) => makeFile(`Notes/${n}.md`, 1000, ));
+    const harness = makeHarness(
+      files.map((file, idx) => ({ file, content: `body-${idx + 1}` })),
+      fastRetry,
+      { bulkConcurrency: "4" }
+    );
+
+    mockTransport.mockImplementation(async (req: { body: string }) => {
+      const payload = JSON.parse(req.body) as { input: string };
+      const num = Number(payload.input.replace("body-", ""));
+      await new Promise((r) => setTimeout(r, (7 - num) * 5));
+      return okRes;
+    });
+
+    const result = await harness.runner.runBulkDryRun({ config: baseConfig });
+    expect(result.items.map((i) => i.path)).toEqual(files.map((f) => f.path));
+  });
+
+  it("steps down concurrency on 429 in parallel runBulkDryRun and finishes cleanly", async () => {
+    const files = [1, 2, 3, 4, 5, 6].map((n) => makeFile(`Notes/${n}.md`));
+    const seenConcurrency: number[] = [];
+    let nowMs = 0;
+    const harness = makeHarness(
+      files.map((file) => ({ file })),
+      fastRetry,
+      { bulkConcurrency: "4" },
+      {
+        now: () => nowMs,
+        sleep: async (ms) => {
+          nowMs += ms;
+        },
+      }
+    );
+
+    let first = true;
+    mockTransport.mockImplementation(async () => {
+      if (first) {
+        first = false;
+        return {
+          status: 429,
+          text: JSON.stringify({ error: { message: "RPM hit" } }),
+          headers: { "retry-after": "1" },
+        };
+      }
+      await new Promise((r) => setTimeout(r, 5));
+      return okRes;
+    });
+
+    const result = await harness.runner.runBulkDryRun({
+      config: baseConfig,
+      onProgress: (p) => {
+        if (p.activeConcurrency !== undefined) {
+          seenConcurrency.push(p.activeConcurrency);
+        }
+      },
+    });
+
+    expect(result.items).toHaveLength(6);
+    expect(result.errors).toHaveLength(0);
+    expect(seenConcurrency).toContain(4);
+    expect(seenConcurrency).toContain(2);
+  });
+
+  it("stops parallel workers immediately on fatal auth error", async () => {
+    const files = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => makeFile(`Notes/${n}.md`));
+    const harness = makeHarness(
+      files.map((file) => ({ file })),
+      fastRetry,
+      { bulkConcurrency: "2" }
+    );
+
+    mockTransport.mockImplementation(async () => ({
+      status: 403,
+      text: JSON.stringify({ error: { message: "Invalid key" } }),
+    }));
+
+    const result = await harness.runner.runBulkDryRun({ config: baseConfig });
+    expect(result.stoppedReason?.kind).toBe("auth");
+    // Only the initial concurrent wave runs; remaining notes are never dispatched
+    expect(mockTransport.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it("runs API evaluations concurrently in runBulkApply while serializing frontmatter writes", async () => {
+    const files = [1, 2, 3, 4, 5, 6].map((n) => makeFile(`Notes/${n}.md`));
+    const harness = makeHarness(
+      files.map((file) => ({ file })),
+      fastRetry,
+      { bulkConcurrency: "4" }
+    );
+
+    let activeApi = 0;
+    let maxApi = 0;
+    mockTransport.mockImplementation(async () => {
+      activeApi += 1;
+      maxApi = Math.max(maxApi, activeApi);
+      await new Promise((r) => setTimeout(r, 15));
+      activeApi -= 1;
+      return okRes;
+    });
+
+    let activeWrites = 0;
+    let maxWrites = 0;
+    harness.processFrontMatter.mockImplementation(
+      async (file: TFile, fn: (fm: Record<string, unknown>) => void) => {
+        activeWrites += 1;
+        maxWrites = Math.max(maxWrites, activeWrites);
+        await new Promise((r) => setTimeout(r, 10));
+        const fm = harness.writtenFrontmatters.get(file.path) ?? {};
+        fn(fm);
+        harness.writtenFrontmatters.set(file.path, fm);
+        activeWrites -= 1;
+      }
+    );
+
+    const summary = await harness.runner.runBulkApply({ config: baseConfig });
+    expect(summary.applied).toBe(6);
+    expect(maxApi).toBeGreaterThan(1);
+    expect(maxWrites).toBe(1);
+  });
+
+  it("resumes cleanly after quota_exhausted stop-early without re-calling API for saved notes", async () => {
+    const files = [1, 2, 3, 4, 5].map((n) => makeFile(`Notes/${n}.md`));
+    const harness = makeHarness(
+      files.map((file) => ({ file })),
+      fastRetry,
+      { bulkConcurrency: "1" }
+    );
+
+    mockTransport
+      .mockResolvedValueOnce(okRes)
+      .mockResolvedValueOnce(okRes)
+      .mockResolvedValueOnce({
+        status: 429,
+        text: JSON.stringify({
+          error: {
+            message: "Daily quota exhausted",
+            details: [
+              {
+                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                violations: [{ quotaId: "RequestsPerDayPerProjectPerModel" }],
+              },
+            ],
+          },
+        }),
+      });
+
+    const firstRun = await harness.runner.runBulkApply({ config: baseConfig });
+    expect(firstRun.applied).toBe(2);
+    expect(firstRun.stoppedReason?.kind).toBe("quota_exhausted");
+    expect(firstRun.remainingUnprocessed).toBe(2);
+    expect(mockTransport).toHaveBeenCalledTimes(3);
+    expect(Array.isArray(harness.writtenFrontmatters.get("Notes/1.md")?.decisions_state)).toBe(true);
+    expect(Array.isArray(harness.writtenFrontmatters.get("Notes/2.md")?.decisions_state)).toBe(true);
+    expect(harness.writtenFrontmatters.get("Notes/3.md")?.decisions_state).toBeUndefined();
+
+    // Second run skips Notes/1.md and Notes/2.md via decisions_state and calls API only 3 times
+    mockTransport.mockReset();
+    mockTransport.mockResolvedValue(okRes);
+
+    const secondRun = await harness.runner.runBulkApply({ config: baseConfig });
+    expect(secondRun.applied).toBe(3);
+    expect(secondRun.skippedUpToDate).toBe(2);
+    expect(secondRun.stoppedReason).toBeUndefined();
+    expect(mockTransport).toHaveBeenCalledTimes(3);
   });
 });

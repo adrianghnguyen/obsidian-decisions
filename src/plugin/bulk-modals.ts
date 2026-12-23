@@ -594,8 +594,8 @@ export class BulkRunConfigModal extends Modal {
     const startLabel = this.skipDryRun
       ? `Apply now (${targetCount} ${targetCount === 1 ? "note" : "notes"})`
       : this.selectedLimit > 0
-        ? `Run dry run (${targetCount} ${targetCount === 1 ? "note" : "notes"})`
-        : `Run dry run (all ${preflight.eligible} ${preflight.eligible === 1 ? "note" : "notes"})`;
+        ? `Perform dry run (${targetCount} ${targetCount === 1 ? "note" : "notes"})`
+        : `Perform dry run (all ${preflight.eligible} ${preflight.eligible === 1 ? "note" : "notes"})`;
     const startBtn = footer.createEl("button", {
       text: startLabel,
       cls: this.skipDryRun ? "mod-warning" : "mod-cta",
@@ -675,6 +675,18 @@ class RetryCountdownController {
     this.el.setText(
       `${formatRetryReasonLabel(this.event.reason)} — retrying in ${seconds}s (attempt ${this.event.attempt}/${this.event.maxAttempts})…`
     );
+  }
+
+  clearIfCompleted(completedPath: string): void {
+    if (!this.event) {
+      if (this.el.textContent && Date.now() >= this.deadlineMs) {
+        this.el.setText("");
+      }
+      return;
+    }
+    if (this.event.path === completedPath || Date.now() >= this.deadlineMs) {
+      this.clear();
+    }
   }
 
   clear(): void {
@@ -772,10 +784,14 @@ export class BulkDryRunProgressModal extends Modal {
           this.retryCountdown?.start(event);
         },
         onProgress: (p) => {
-          this.retryCountdown?.clear();
+          this.retryCountdown?.clearIfCompleted(p.currentPath);
           const capLabel = p.cap !== null ? ` / ${p.cap}` : "";
+          const parallelLabel =
+            p.activeConcurrency && p.activeConcurrency > 1
+              ? ` · ${p.activeConcurrency} parallel`
+              : "";
           statusEl.setText(
-            `Checked ${p.evaluated}${capLabel} notes · Scanned ${p.scanned} of ${p.totalCandidates}`
+            `Checked ${p.evaluated}${capLabel} notes · Scanned ${p.scanned} of ${p.totalCandidates}${parallelLabel}`
           );
           currentEl.setText(p.currentPath);
           const ratio =
@@ -944,7 +960,7 @@ export class BulkApplyProgressModal extends Modal {
             this.retryCountdown?.start(event);
           },
           onProgress: (p) => {
-            this.retryCountdown?.clear();
+            this.retryCountdown?.clearIfCompleted(p.currentPath);
             const doneTotal = totalApplied + p.applied;
             const denom =
               totalExpected > 0
@@ -952,8 +968,12 @@ export class BulkApplyProgressModal extends Modal {
                 : p.cap !== null && p.cap > 0
                   ? p.cap
                   : p.totalCandidates;
+            const parallelLabel =
+              p.activeConcurrency && p.activeConcurrency > 1
+                ? ` · ${p.activeConcurrency} parallel`
+                : "";
             statusEl.setText(
-              `Applied ${doneTotal}${denom > 0 ? ` / ${denom}` : ""} · Scanned ${p.scanned} of ${p.totalCandidates}`
+              `Applied ${doneTotal}${denom > 0 ? ` / ${denom}` : ""} · Scanned ${p.scanned} of ${p.totalCandidates}${parallelLabel}`
             );
             currentEl.setText(p.currentPath);
             if (denom > 0) {
@@ -981,11 +1001,19 @@ export class BulkApplyProgressModal extends Modal {
         parts.push(`${totalErrors} error(s)`);
       }
       if (stoppedReasonMessage) {
-        new Notice(`Decisions: ${parts.join(", ")}. ${stoppedReasonMessage}`, 10_000);
+        const resumeHint =
+          totalApplied > 0
+            ? " Completed notes are saved — run Bulk classify again to resume the remaining notes."
+            : "";
+        new Notice(`Decisions: ${parts.join(", ")}. ${stoppedReasonMessage}${resumeHint}`, 12_000);
+      } else if (cancelled) {
+        parts.push("stopped early");
+        const resumeHint =
+          totalApplied > 0
+            ? " Completed notes are saved — run Bulk classify again to resume."
+            : "";
+        new Notice(`Decisions: ${parts.join(", ")}.${resumeHint}`, totalApplied > 0 ? 8000 : 7000);
       } else {
-        if (cancelled) {
-          parts.push("stopped early");
-        }
         new Notice(`Decisions: ${parts.join(", ")}.`, 7000);
       }
     } catch (err) {
@@ -1470,9 +1498,20 @@ export class BulkReviewModal extends Modal {
     }
 
     if (this.result.stoppedReason) {
+      const selectedCount = this.selectedPaths.size;
+      const applyBtnLabel =
+        this.result.remainingAfterCap > 0
+          ? `Apply dry run (${selectedCount})`
+          : `Apply (${selectedCount} selected)`;
+      const recoveryText =
+        selectedCount > 0
+          ? `${this.result.stoppedReason.message} ${evaluatedCount} already-evaluated note(s) are preserved below — click "${applyBtnLabel}" (no extra API calls) to save your progress, then run Bulk classify again later to pick up the remaining notes.`
+          : evaluatedCount > 0
+            ? `${this.result.stoppedReason.message} ${evaluatedCount} already-evaluated note(s) are preserved below.`
+            : this.result.stoppedReason.message;
       contentEl.createDiv({
         cls: "decisions-warning-box",
-        text: `${this.result.stoppedReason.message} ${evaluatedCount} already-evaluated note(s) are preserved below and can still be reviewed or applied without extra API calls.`,
+        text: recoveryText,
       });
     }
 

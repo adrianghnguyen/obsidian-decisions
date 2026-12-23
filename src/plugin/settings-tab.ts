@@ -9,9 +9,12 @@ import {
 import { RulesetFileModal, RulesetFileSuggest } from "./file-suggest";
 import {
   createStarterRuleset,
+  DEFAULT_AUTO_PARALLEL_WORKERS,
+  DEFAULT_BULK_PARALLEL_THRESHOLD,
   getDeviceAutoRunEnabled,
   setDeviceAutoRunEnabled,
   YAML_SNIPPET_TEMPLATES,
+  type BulkConcurrencySetting,
 } from "./settings";
 
 export class DecisionsSettingTab extends PluginSettingTab {
@@ -259,6 +262,64 @@ export class DecisionsSettingTab extends PluginSettingTab {
             }
           });
       });
+
+    const normalizedThreshold =
+      Number.isFinite(this.plugin.settings.bulkParallelThreshold) &&
+      this.plugin.settings.bulkParallelThreshold >= 1
+        ? Math.floor(this.plugin.settings.bulkParallelThreshold)
+        : DEFAULT_BULK_PARALLEL_THRESHOLD;
+
+    const concurrencySetting = new Setting(containerEl)
+      .setName("Bulk concurrency")
+      .setDesc(
+        `How many API requests can run in parallel during bulk runs. Auto uses ${DEFAULT_AUTO_PARALLEL_WORKERS} workers at ${normalizedThreshold}+ pending notes and steps down automatically on 429 rate limits.`
+      );
+    let autoOptionEl: HTMLOptionElement | null = null;
+    concurrencySetting.addDropdown((dropdown) => {
+      dropdown
+        .addOption(
+          "auto",
+          `Auto (${DEFAULT_AUTO_PARALLEL_WORKERS} parallel at ${normalizedThreshold}+ notes)`
+        )
+        .addOption("1", "1 (sequential)")
+        .addOption("2", "2 parallel")
+        .addOption("4", "4 parallel")
+        .addOption("6", "6 parallel")
+        .addOption("8", "8 parallel")
+        .setValue(this.plugin.settings.bulkConcurrency)
+        .onChange(async (value) => {
+          this.plugin.settings.bulkConcurrency = value as BulkConcurrencySetting;
+          await this.plugin.saveSettings();
+          this.display();
+        });
+      autoOptionEl = dropdown.selectEl.querySelector('option[value="auto"]');
+    });
+
+    if (this.plugin.settings.bulkConcurrency === "auto") {
+      new Setting(containerEl)
+        .setName("Parallel threshold (notes)")
+        .setDesc(
+          `Switch from sequential to ${DEFAULT_AUTO_PARALLEL_WORKERS} parallel requests automatically when a bulk run has at least this many pending notes.`
+        )
+        .addText((text) =>
+          text
+            .setPlaceholder(String(DEFAULT_BULK_PARALLEL_THRESHOLD))
+            .setValue(String(normalizedThreshold))
+            .onChange(async (value) => {
+              const parsed = Number.parseInt(value, 10);
+              if (Number.isFinite(parsed) && parsed >= 1) {
+                this.plugin.settings.bulkParallelThreshold = parsed;
+                concurrencySetting.setDesc(
+                  `How many API requests can run in parallel during bulk runs. Auto uses ${DEFAULT_AUTO_PARALLEL_WORKERS} workers at ${parsed}+ pending notes and steps down automatically on 429 rate limits.`
+                );
+                if (autoOptionEl) {
+                  autoOptionEl.textContent = `Auto (${DEFAULT_AUTO_PARALLEL_WORKERS} parallel at ${parsed}+ notes)`;
+                }
+                await this.plugin.saveSettings();
+              }
+            })
+        );
+    }
 
     new Setting(containerEl).setName("Agent & CLI integration").setHeading();
 
