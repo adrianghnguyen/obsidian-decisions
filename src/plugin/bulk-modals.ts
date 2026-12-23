@@ -72,6 +72,7 @@ export interface BulkRunOptions {
   limit: number; // 0 = uncapped
   randomize?: boolean;
   includeRuleChanged?: boolean;
+  includeMissingFields?: boolean;
   force: boolean;
   existingMode: ExistingValueMode;
   triageMode: TriageMode;
@@ -181,6 +182,7 @@ export class BulkRunConfigModal extends Modal {
   private selectedLimit: number;
   private randomize = false;
   private includeRuleChanged = true;
+  private includeMissingFields = false;
   private force = false;
   private skipDryRun = false;
   private existingMode: ExistingValueMode = "respect_rules";
@@ -272,40 +274,156 @@ export class BulkRunConfigModal extends Modal {
       this.config,
       this.selectedRulesetId || undefined,
       25,
-      activeTimeRange
+      activeTimeRange,
+      {
+        includeRuleChanged: this.includeRuleChanged,
+        includeMissingFields: this.includeMissingFields,
+        force: this.force,
+        onlyField: this.selectedField || undefined,
+      }
     );
     const funnel = contentEl.createDiv({ cls: "decisions-preflight-funnel" });
-    funnel.createDiv({
-      cls: "decisions-preflight-label",
-      text: "Matching notes (local check, no API calls yet)",
+    const headlineRow = funnel.createDiv({ cls: "decisions-preflight-headline" });
+    const isForceOrField = this.force || Boolean(this.selectedField);
+    let primaryText: string;
+    let isUpToDateHeadline = false;
+    if (preflight.eligible === 0) {
+      primaryText = "No matching notes";
+    } else if (preflight.pending === 0) {
+      primaryText = `All ${preflight.eligible} matching ${preflight.eligible === 1 ? "note is" : "notes are"} up to date`;
+      isUpToDateHeadline = true;
+    } else if (isForceOrField) {
+      primaryText = `${preflight.pending} ${preflight.pending === 1 ? "note" : "notes"} selected to check`;
+    } else {
+      primaryText = `${preflight.pending} ${preflight.pending === 1 ? "note" : "notes"} to classify`;
+    }
+    headlineRow.createDiv({
+      cls: `decisions-preflight-primary${isUpToDateHeadline ? " is-uptodate" : ""}`,
+      text: primaryText,
     });
-    const skippedParts: string[] = [];
-    if (preflight.filteredOut > 0) {
-      skippedParts.push(`${preflight.filteredOut} excluded by filters`);
+    if (preflight.eligible > 0) {
+      const upToDateShown = isForceOrField
+        ? 0
+        : Math.max(
+            0,
+            preflight.upToDate - (this.includeMissingFields ? preflight.missingFields : 0)
+          );
+      const submetaText = isForceOrField
+        ? `${preflight.eligible} matching`
+        : `${upToDateShown} up to date · ${preflight.eligible} matching`;
+      headlineRow.createDiv({
+        cls: "decisions-preflight-submeta",
+        text: submetaText,
+      });
     }
-    if (preflight.outsideTimeRange > 0) {
-      skippedParts.push(`${preflight.outsideTimeRange} outside time range`);
+
+    const pills: Array<{ text: string; cls: string; title?: string }> = [];
+    if (isForceOrField && preflight.pending > 0) {
+      pills.push({
+        text: this.selectedField
+          ? `${preflight.pending} for "${this.selectedField}"`
+          : `${preflight.pending} re-check`,
+        cls: "decisions-preflight-pill is-new",
+      });
+    } else if (!isForceOrField) {
+      if (preflight.unseen > 0) {
+        pills.push({
+          text: `${preflight.unseen} new`,
+          cls: "decisions-preflight-pill is-new",
+        });
+      }
+      if (preflight.ruleChanged > 0) {
+        const unit = preflight.ruleChanged === 1 ? "file" : "files";
+        pills.push({
+          text: `${preflight.ruleChanged} ${unit} since rule change${this.includeRuleChanged ? "" : " (off)"}`,
+          cls: `decisions-preflight-pill ${this.includeRuleChanged ? "is-rule-changed" : "is-muted"}`,
+        });
+      }
+      if (preflight.missingFields > 0) {
+        pills.push({
+          text: `${preflight.missingFields} missing fields${this.includeMissingFields ? "" : " (off)"}`,
+          cls: `decisions-preflight-pill ${this.includeMissingFields ? "is-missing" : "is-muted"}`,
+        });
+      }
     }
-    if (preflight.optOut > 0) {
-      skippedParts.push(`${preflight.optOut} opted out`);
+
+    const totalExcluded =
+      preflight.filteredOut + preflight.outsideTimeRange + preflight.optOut;
+    if (totalExcluded > 0) {
+      const excludedParts: string[] = [];
+      if (preflight.filteredOut > 0) {
+        excludedParts.push(`${preflight.filteredOut} filtered out`);
+      }
+      if (preflight.outsideTimeRange > 0) {
+        excludedParts.push(`${preflight.outsideTimeRange} outside time range`);
+      }
+      if (preflight.optOut > 0) {
+        excludedParts.push(`${preflight.optOut} opted out`);
+      }
+      pills.push({
+        text: `${totalExcluded} excluded`,
+        cls: "decisions-preflight-pill is-muted",
+        title: excludedParts.join(" · "),
+      });
     }
-    const skippedText =
-      skippedParts.length > 0 ? skippedParts.join(", ") : "0 excluded by filters";
-    funnel.createDiv({
-      cls: "decisions-preflight-numbers",
-      text: `${preflight.totalGlobMatched} notes in folder · ${skippedText} · ${preflight.eligible} ready to check`,
-    });
-    if (preflight.samplePaths.length > 0) {
+
+    if (pills.length > 0) {
+      const pillsRow = funnel.createDiv({ cls: "decisions-preflight-pills" });
+      for (const pill of pills) {
+        const el = pillsRow.createSpan({ cls: pill.cls, text: pill.text });
+        if (pill.title) {
+          el.setAttr("title", pill.title);
+        }
+      }
+    }
+
+    if (preflight.sampleItems.length > 0) {
       const details = funnel.createEl("details", { cls: "decisions-preflight-sample" });
       const shownLabel =
-        preflight.eligible > preflight.samplePaths.length
-          ? `Show first ${preflight.samplePaths.length} of ${preflight.eligible} matching notes`
-          : `Show ${preflight.samplePaths.length} matching ${preflight.samplePaths.length === 1 ? "note" : "notes"}`;
+        preflight.pending > preflight.sampleItems.length
+          ? `Show sample notes (${preflight.sampleItems.length} of ${preflight.pending})`
+          : `Show sample notes (${preflight.sampleItems.length})`;
       details.createEl("summary", { text: shownLabel });
-      const list = details.createEl("ul");
-      for (const path of preflight.samplePaths) {
-        list.createEl("li", { text: path });
+      if (preflight.hasBodyHashTracking) {
+        details.createDiv({
+          cls: "decisions-preflight-note",
+          text: "Frontmatter check only — notes whose body was edited are still caught when the run starts.",
+        });
       }
+      const list = details.createEl("ul", { cls: "decisions-preflight-sample-list" });
+      for (const item of preflight.sampleItems) {
+        const row = list.createEl("li", { cls: "decisions-preflight-sample-row" });
+        const pathEl = row.createSpan({
+          cls: "decisions-preflight-sample-path",
+          text: item.path,
+        });
+        pathEl.setAttr("title", item.path);
+        let tagText = "new";
+        let tagCls = "decisions-preflight-sample-tag is-new";
+        if (item.reason === "rule_changed") {
+          tagText = "since rule change";
+          tagCls = "decisions-preflight-sample-tag is-rule-changed";
+        } else if (item.reason === "missing_fields") {
+          const fields = item.missingFields ?? [];
+          const preview = fields.slice(0, 2).join(", ");
+          const ellipsis = fields.length > 2 ? "…" : "";
+          tagText = fields.length > 0 ? `missing: ${preview}${ellipsis}` : "missing fields";
+          tagCls = "decisions-preflight-sample-tag is-missing";
+        } else if (item.reason === "recheck") {
+          tagText = "re-check";
+          tagCls = "decisions-preflight-sample-tag is-muted";
+        }
+        row.createSpan({ cls: tagCls, text: tagText });
+      }
+    } else if (
+      preflight.hasBodyHashTracking &&
+      preflight.pending === 0 &&
+      preflight.eligible > 0
+    ) {
+      funnel.createDiv({
+        cls: "decisions-preflight-note",
+        text: "Frontmatter check only — notes whose body was edited are still caught when the run starts.",
+      });
     }
 
     new Setting(contentEl)
@@ -342,6 +460,7 @@ export class BulkRunConfigModal extends Modal {
             }
             dropdown.setValue(this.selectedField).onChange((value) => {
               this.selectedField = value;
+              this.render();
             });
           });
       }
@@ -503,6 +622,21 @@ export class BulkRunConfigModal extends Modal {
       .addToggle((toggle) =>
         toggle.setValue(this.includeRuleChanged).onChange((value) => {
           this.includeRuleChanged = value;
+          this.render();
+        })
+      );
+
+    const missingFieldsHint =
+      preflight.missingFields > 0
+        ? `${preflight.missingFields} up-to-date ${preflight.missingFields === 1 ? "note still has" : "notes still have"} blank target fields. Re-check them without forcing all notes.`
+        : "Re-check already processed notes that still have blank target fields.";
+    new Setting(contentEl)
+      .setName("Include notes with missing fields")
+      .setDesc(missingFieldsHint)
+      .addToggle((toggle) =>
+        toggle.setValue(this.includeMissingFields).onChange((value) => {
+          this.includeMissingFields = value;
+          this.render();
         })
       );
 
@@ -514,6 +648,7 @@ export class BulkRunConfigModal extends Modal {
       .addToggle((toggle) =>
         toggle.setValue(this.force).onChange((value) => {
           this.force = value;
+          this.render();
         })
       );
 
@@ -576,10 +711,10 @@ export class BulkRunConfigModal extends Modal {
       });
     }
 
-    if (this.selectedLimit === 0 && preflight.eligible > UNCAPPED_WARNING_THRESHOLD) {
+    if (this.selectedLimit === 0 && preflight.pending > UNCAPPED_WARNING_THRESHOLD) {
       contentEl.createDiv({
         cls: "decisions-warning-box",
-        text: `All matching notes selected (${preflight.eligible} notes). Consider starting with 10 notes to test your rules before running on everything.`,
+        text: `All pending notes selected (${preflight.pending} notes). Consider starting with 10 notes to test your rules before running on everything.`,
       });
     }
 
@@ -587,20 +722,35 @@ export class BulkRunConfigModal extends Modal {
     const cancelBtn = footer.createEl("button", { text: "Cancel" });
     cancelBtn.addEventListener("click", () => this.close());
 
+    const checkForEditedOnly =
+      preflight.pending === 0 &&
+      preflight.eligible > 0 &&
+      preflight.hasBodyHashTracking;
     const targetCount =
       this.selectedLimit > 0
-        ? Math.min(this.selectedLimit, preflight.eligible)
-        : preflight.eligible;
-    const startLabel = this.skipDryRun
-      ? `Apply now (${targetCount} ${targetCount === 1 ? "note" : "notes"})`
-      : this.selectedLimit > 0
-        ? `Perform dry run (${targetCount} ${targetCount === 1 ? "note" : "notes"})`
-        : `Perform dry run (all ${preflight.eligible} ${preflight.eligible === 1 ? "note" : "notes"})`;
+        ? Math.min(this.selectedLimit, preflight.pending)
+        : preflight.pending;
+    const startLabel = checkForEditedOnly
+      ? this.skipDryRun
+        ? "Check & apply edited notes"
+        : "Check for edited notes"
+      : this.skipDryRun
+        ? `Apply now (${targetCount} ${targetCount === 1 ? "note" : "notes"})`
+        : this.selectedLimit > 0
+          ? `Perform dry run (${targetCount} ${targetCount === 1 ? "note" : "notes"})`
+          : `Perform dry run (all ${preflight.pending} ${preflight.pending === 1 ? "note" : "notes"})`;
     const startBtn = footer.createEl("button", {
       text: startLabel,
-      cls: this.skipDryRun ? "mod-warning" : "mod-cta",
+      cls: checkForEditedOnly
+        ? ""
+        : this.skipDryRun
+          ? "mod-warning"
+          : "mod-cta",
     });
-    startBtn.disabled = preflight.eligible === 0 || this.isInvalidCustomRange();
+    startBtn.disabled =
+      preflight.eligible === 0 ||
+      (preflight.pending === 0 && !preflight.hasBodyHashTracking) ||
+      this.isInvalidCustomRange();
     startBtn.addEventListener("click", () => {
       const opts: BulkRunOptions = {
         rulesetId: this.selectedRulesetId || undefined,
@@ -608,6 +758,7 @@ export class BulkRunConfigModal extends Modal {
         limit: this.selectedLimit,
         randomize: this.selectedLimit > 0 && !this.skipDryRun ? this.randomize : false,
         includeRuleChanged: this.includeRuleChanged,
+        includeMissingFields: this.includeMissingFields,
         force: this.force,
         existingMode: this.existingMode,
         triageMode: this.triageMode,
@@ -774,6 +925,7 @@ export class BulkDryRunProgressModal extends Modal {
         limit: this.options.limit,
         randomize: this.options.randomize,
         includeRuleChanged: this.options.includeRuleChanged,
+        includeMissingFields: this.options.includeMissingFields,
         force: this.options.force,
         existingMode: this.options.existingMode,
         triageMode: this.options.triageMode,
@@ -947,6 +1099,7 @@ export class BulkApplyProgressModal extends Modal {
           onlyField: runOptions.onlyField,
           limit: remainingLimit,
           includeRuleChanged: runOptions.includeRuleChanged,
+          includeMissingFields: runOptions.includeMissingFields,
           force: runOptions.force,
           existingMode: runOptions.existingMode,
           triageMode: runOptions.triageMode,
