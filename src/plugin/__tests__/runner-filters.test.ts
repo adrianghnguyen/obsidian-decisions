@@ -266,9 +266,18 @@ describe("DecisionsRunner filters", () => {
       filteredOut: 2,
       optOut: 1,
       outsideTimeRange: 0,
+      unseen: 2,
       ruleChanged: 0,
+      missingFields: 0,
+      upToDate: 0,
+      pending: 2,
+      hasBodyHashTracking: true,
       eligible: 2,
       samplePaths: ["Notes/keep-1.md", "Notes/keep-2.md"],
+      sampleItems: [
+        { path: "Notes/keep-1.md", reason: "new" },
+        { path: "Notes/keep-2.md", reason: "new" },
+      ],
     });
     expect(cachedRead).not.toHaveBeenCalled();
   });
@@ -309,11 +318,13 @@ describe("DecisionsRunner filters", () => {
       rulesetId: "backfill",
       activeState: "new",
       eligibleCount: 1,
+      pendingCount: 1,
     });
     expect(okStatuses[1]).toMatchObject({
       rulesetId: "inbox",
       activeState: "no_match",
       eligibleCount: 1,
+      pendingCount: 0,
     });
 
     const filteredStatuses = runner.getActiveFileRulesetStatuses(filteredNote, config);
@@ -522,9 +533,18 @@ describe("DecisionsRunner filters", () => {
       filteredOut: 0,
       optOut: 0,
       outsideTimeRange: 1,
+      unseen: 2,
       ruleChanged: 0,
+      missingFields: 0,
+      upToDate: 0,
+      pending: 2,
+      hasBodyHashTracking: true,
       eligible: 2,
       samplePaths: ["Daily/2026-05-10.md", "Daily/2026-05-20.md"],
+      sampleItems: [
+        { path: "Daily/2026-05-10.md", reason: "new" },
+        { path: "Daily/2026-05-20.md", reason: "new" },
+      ],
     });
 
     const bulk = await runner.runBulkDryRun({
@@ -538,5 +558,157 @@ describe("DecisionsRunner filters", () => {
     expect(bulk.remainingAfterCap).toBe(1); // 2026-05-10 pending after cap
     expect(bulk.items).toHaveLength(1);
     expect(bulk.items[0].path).toBe("Daily/2026-05-20.md");
+  });
+
+  it("partitions preflight counts and honors includeMissingFields across evaluate/dry-run/apply", async () => {
+    const newNote = makeFile("Books/new.md");
+    const ruleChangedNote = makeFile("Books/old-rule.md");
+    const missingNote = makeFile("Books/missing.md");
+    const completeNote = makeFile("Books/complete.md");
+
+    const { runner, cachedRead } = makeHarness([
+      { file: newNote, content: "New", frontmatter: {} },
+      {
+        file: ruleChangedNote,
+        content: "Old rule",
+        frontmatter: { decisions_state: ["books@v1"], rating: 4, genre: "sci-fi" },
+      },
+      {
+        file: missingNote,
+        content: "Missing field",
+        frontmatter: { decisions_state: ["books@v2"], rating: 4 },
+      },
+      {
+        file: completeNote,
+        content: "Complete",
+        frontmatter: { decisions_state: ["books@v2"], rating: 5, genre: "fiction" },
+      },
+    ]);
+
+    const config: DecisionsConfig = {
+      rulesets: {
+        books: {
+          glob: "Books/*.md",
+          version: 2,
+          track_body_hash: false,
+          fields: {
+            rating: { type: "noul", instructions: "Good?" },
+            genre: { type: "noul", instructions: "Sci-fi?" },
+          },
+        },
+      },
+    };
+
+    // Default: includeRuleChanged=true, includeMissingFields=false
+    const defaultPf = runner.getRulesetPreflight(config, "books");
+    expect(defaultPf).toEqual({
+      totalGlobMatched: 4,
+      filteredOut: 0,
+      optOut: 0,
+      outsideTimeRange: 0,
+      unseen: 1,
+      ruleChanged: 1,
+      missingFields: 1,
+      upToDate: 2,
+      pending: 2,
+      hasBodyHashTracking: false,
+      eligible: 4,
+      samplePaths: ["Books/new.md", "Books/old-rule.md"],
+      sampleItems: [
+        { path: "Books/new.md", reason: "new" },
+        { path: "Books/old-rule.md", reason: "rule_changed" },
+      ],
+    });
+
+    // Exclude rule_changed, include missing_fields
+    const missingOnlyPf = runner.getRulesetPreflight(config, "books", 25, undefined, {
+      includeRuleChanged: false,
+      includeMissingFields: true,
+    });
+    expect(missingOnlyPf.pending).toBe(2);
+    expect(missingOnlyPf.sampleItems).toEqual([
+      { path: "Books/new.md", reason: "new" },
+      { path: "Books/missing.md", reason: "missing_fields", missingFields: ["genre"] },
+    ]);
+
+    // Single field filter targets all eligible notes
+    const onlyFieldPf = runner.getRulesetPreflight(config, "books", 25, undefined, {
+      onlyField: "rating",
+    });
+    expect(onlyFieldPf.pending).toBe(4);
+    expect(onlyFieldPf.sampleItems.map((i) => i.reason)).toEqual([
+      "new",
+      "rule_changed",
+      "recheck",
+      "recheck",
+    ]);
+
+    // Force includes all eligible notes
+    const forcePf = runner.getRulesetPreflight(config, "books", 25, undefined, {
+      force: true,
+    });
+    expect(forcePf.pending).toBe(4);
+    expect(forcePf.sampleItems).toEqual([
+      { path: "Books/new.md", reason: "new" },
+      { path: "Books/old-rule.md", reason: "rule_changed" },
+      { path: "Books/missing.md", reason: "missing_fields", missingFields: ["genre"] },
+      { path: "Books/complete.md", reason: "recheck" },
+    ]);
+    expect(cachedRead).not.toHaveBeenCalled();
+
+    // evaluateFile: skips missingNote by default, evaluates when includeMissingFields: true
+    mockTransport.mockResolvedValue({
+      status: 200,
+      text: JSON.stringify({
+        answers: {
+          rating: { type: "noul", noul: 0.9, confidence: 0.9 },
+          genre: { type: "noul", noul: 0.85, confidence: 0.9 },
+        },
+      }),
+    });
+
+    const evalSkipped = await runner.evaluateFile(missingNote, {
+      config,
+      rulesetId: "books",
+    });
+    expect(evalSkipped.skippedReason).toBe("up_to_date");
+
+    const evalIncluded = await runner.evaluateFile(missingNote, {
+      config,
+      rulesetId: "books",
+      includeMissingFields: true,
+    });
+    expect(evalIncluded.plans).toHaveLength(1);
+
+    // runBulkDryRun respects includeMissingFields
+    const dryDefault = await runner.runBulkDryRun({
+      config,
+      rulesetId: "books",
+      includeRuleChanged: false,
+      includeMissingFields: false,
+    });
+    expect(dryDefault.items.map((i) => i.path)).toEqual(["Books/new.md"]);
+
+    const dryMissing = await runner.runBulkDryRun({
+      config,
+      rulesetId: "books",
+      includeRuleChanged: false,
+      includeMissingFields: true,
+    });
+    expect(dryMissing.items.map((i) => i.path)).toEqual([
+      "Books/new.md",
+      "Books/missing.md",
+    ]);
+
+    // runBulkApply respects includeMissingFields
+    const applyMissing = await runner.runBulkApply({
+      config,
+      rulesetId: "books",
+      includeRuleChanged: false,
+      includeMissingFields: true,
+    });
+    expect(applyMissing.applied).toBe(2);
+    expect(applyMissing.skippedUpToDate).toBe(1); // completeNote
+    expect(applyMissing.skippedRuleChanged).toBe(1); // ruleChangedNote
   });
 });

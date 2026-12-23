@@ -166,11 +166,31 @@ export function renderRulesetPanel(
         },
       });
 
-      if (typeof status.eligibleCount === "number") {
-        rightGroup.createSpan({
-          cls: "decisions-ruleset-count",
-          text: `${status.eligibleCount} ${status.eligibleCount === 1 ? "note" : "notes"}`,
+      if (
+        typeof status.pendingCount === "number" ||
+        typeof status.eligibleCount === "number"
+      ) {
+        const eligible = status.eligibleCount ?? status.pendingCount ?? 0;
+        const pending = status.pendingCount ?? eligible;
+        let badgeText: string;
+        let badgeTooltip: string;
+        let isUpToDateBadge = false;
+        if (eligible === 0) {
+          badgeText = "0 notes";
+          badgeTooltip = "No matching notes";
+        } else if (pending === 0) {
+          badgeText = "Up to date";
+          badgeTooltip = `All ${eligible} matching ${eligible === 1 ? "note is" : "notes are"} up to date`;
+          isUpToDateBadge = true;
+        } else {
+          badgeText = `${pending} pending`;
+          badgeTooltip = `${pending} pending of ${eligible} matching ${eligible === 1 ? "note" : "notes"}`;
+        }
+        const countEl = rightGroup.createSpan({
+          cls: `decisions-ruleset-count${isUpToDateBadge ? " is-uptodate" : ""}`,
+          text: badgeText,
         });
+        countEl.setAttr("title", badgeTooltip);
       }
 
       // Secondary line: glob or exact skip detail
@@ -227,12 +247,8 @@ export function renderRulesetPanel(
         });
       }
 
-      const bulkLabel =
-        typeof status.eligibleCount === "number"
-          ? `Bulk classify (${status.eligibleCount})`
-          : "Bulk classify";
       const bulkBtn = rowActions.createEl("button", {
-        text: bulkLabel,
+        text: "Bulk classify",
         cls: "decisions-btn-bulk",
       });
       bulkBtn.addEventListener("click", () => {

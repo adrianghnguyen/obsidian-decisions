@@ -1192,6 +1192,10 @@
   font-size: var(--font-ui-smaller);
 }
 
+.decisions-ruleset-count.is-uptodate {
+  color: var(--color-green);
+}
+
 .decisions-pill {
   display: inline-block;
   padding: 1px 7px;
@@ -1373,35 +1377,153 @@
   padding: 10px 12px;
   margin-bottom: 14px;
   background: var(--background-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.decisions-preflight-label {
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-  margin-bottom: 4px;
+.decisions-preflight-headline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
 }
 
-.decisions-preflight-numbers {
+.decisions-preflight-primary {
   font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+  color: var(--text-normal);
+}
+
+.decisions-preflight-primary.is-uptodate {
+  color: var(--color-green);
+}
+
+.decisions-preflight-submeta {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.decisions-preflight-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.decisions-preflight-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--font-ui-smaller);
   font-weight: var(--font-medium);
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.decisions-preflight-pill.is-new,
+.decisions-preflight-pill.is-missing {
+  border-color: color-mix(in srgb, var(--interactive-accent) 45%, var(--background-modifier-border));
+  color: var(--text-accent);
+}
+
+.decisions-preflight-pill.is-rule-changed {
+  border-color: color-mix(in srgb, var(--color-orange) 45%, var(--background-modifier-border));
+  color: var(--color-orange);
+}
+
+.decisions-preflight-pill.is-muted {
+  color: var(--text-muted);
+}
+
+.decisions-preflight-note {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  line-height: 1.4;
 }
 
 .decisions-preflight-sample {
-  margin-top: 6px;
+  border-top: 1px solid var(--background-modifier-border);
+  padding-top: 6px;
   font-size: var(--font-ui-smaller);
   color: var(--text-muted);
 }
 
 .decisions-preflight-sample summary {
   cursor: pointer;
+  user-select: none;
 }
 
-.decisions-preflight-sample ul {
+.decisions-preflight-sample summary:hover {
+  color: var(--text-normal);
+}
+
+.decisions-preflight-sample .decisions-preflight-note {
+  margin-top: 6px;
+}
+
+.decisions-preflight-sample-list {
   margin: 6px 0 0;
-  padding-left: 18px;
-  max-height: 150px;
+  padding: 0 8px;
+  list-style: none;
+  max-height: 180px;
   overflow-y: auto;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+}
+
+.decisions-preflight-sample-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--background-modifier-border);
+  min-width: 0;
+}
+
+.decisions-preflight-sample-row:last-child {
+  border-bottom: none;
+}
+
+.decisions-preflight-sample-path {
   font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  color: var(--text-normal);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.decisions-preflight-sample-tag {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: var(--font-medium);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-muted);
+}
+
+.decisions-preflight-sample-tag.is-new,
+.decisions-preflight-sample-tag.is-missing {
+  border-color: color-mix(in srgb, var(--interactive-accent) 40%, var(--background-modifier-border));
+  color: var(--text-accent);
+}
+
+.decisions-preflight-sample-tag.is-rule-changed {
+  border-color: color-mix(in srgb, var(--color-orange) 40%, var(--background-modifier-border));
+  color: var(--color-orange);
 }
 
 /* Selective overwrite controls */

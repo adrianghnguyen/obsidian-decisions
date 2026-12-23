@@ -23,6 +23,7 @@ import {
 } from "../core/evaluator";
 import {
   evaluateRulesetEligibility,
+  isValuePresent,
   matchesBulkTimeRange,
   resolveNoteDateUtc,
   type FilterSkipReason,
@@ -149,14 +150,40 @@ export interface BulkDryRunResult {
   errors: Array<{ path: string; message: string }>;
 }
 
+export type PreflightSampleReason =
+  | "new"
+  | "rule_changed"
+  | "missing_fields"
+  | "recheck";
+
+export interface PreflightSampleItem {
+  path: string;
+  reason: PreflightSampleReason;
+  missingFields?: string[];
+}
+
+export interface RulesetPreflightOptions {
+  includeRuleChanged?: boolean;
+  includeMissingFields?: boolean;
+  force?: boolean;
+  onlyField?: string;
+  fieldsFilter?: string[];
+}
+
 export interface RulesetPreflightStats {
   totalGlobMatched: number;
   filteredOut: number;
   optOut: number;
   outsideTimeRange: number;
+  unseen: number;
   ruleChanged: number;
+  missingFields: number;
+  upToDate: number;
+  pending: number;
+  hasBodyHashTracking: boolean;
   eligible: number;
   samplePaths: string[];
+  sampleItems: PreflightSampleItem[];
 }
 
 export type ActiveRulesetState =
@@ -176,6 +203,7 @@ export interface ActiveRulesetStatus {
   activeState: ActiveRulesetState;
   activeDetail?: string;
   eligibleCount?: number;
+  pendingCount?: number;
 }
 
 export interface BulkApplySummary {
@@ -207,6 +235,24 @@ export interface BulkApplyRunSummary {
   cancelled: boolean;
   stoppedReason?: BulkStoppedReason;
   errors: Array<{ path: string; message: string }>;
+}
+
+function getMissingFieldsForRuleset(
+  frontmatter: Record<string, unknown> | undefined,
+  ruleset: RulesetConfig,
+  fieldsFilter?: ReadonlyArray<string>
+): string[] {
+  const allowed = fieldsFilter ? new Set(fieldsFilter) : null;
+  const missing: string[] = [];
+  for (const fieldName of Object.keys(ruleset.fields ?? {})) {
+    if (allowed && !allowed.has(fieldName)) {
+      continue;
+    }
+    if (!isValuePresent(frontmatter?.[fieldName])) {
+      missing.push(fieldName);
+    }
+  }
+  return missing;
 }
 
 const MAX_CONSECUTIVE_TRANSIENT_FAILURES = 2;
@@ -364,6 +410,7 @@ export class DecisionsRunner {
       ignoreFilters?: boolean;
       respectOptOut?: boolean;
       includeRuleChanged?: boolean;
+      includeMissingFields?: boolean;
       onlyField?: string;
       fieldsFilter?: string[];
       existingMode?: ExistingValueMode;
@@ -476,6 +523,7 @@ export class DecisionsRunner {
     const bodyOnly = stripFrontmatter(content);
     const ruleHashes = await this.getRuleHashes(config);
     const includeRuleChanged = options?.includeRuleChanged !== false;
+    const includeMissingFields = options?.includeMissingFields === true;
 
     const upToDateRulesets: string[] = [];
     const pending: Array<[string, RulesetConfig]> = [];
@@ -487,10 +535,15 @@ export class DecisionsRunner {
           ruleHash: ruleHashes.get(id),
           bodyHash: hashForStamp,
         });
-        if (
-          stampState === "up_to_date" ||
-          (!includeRuleChanged && stampState === "rule_changed")
-        ) {
+        if (stampState === "up_to_date") {
+          const hasMissing =
+            includeMissingFields &&
+            getMissingFieldsForRuleset(frontmatter, ruleset).length > 0;
+          if (!hasMissing) {
+            upToDateRulesets.push(id);
+            continue;
+          }
+        } else if (!includeRuleChanged && stampState === "rule_changed") {
           upToDateRulesets.push(id);
           continue;
         }
@@ -685,18 +738,41 @@ export class DecisionsRunner {
     config: DecisionsConfig,
     rulesetId?: string,
     maxSamples = 25,
-    timeRange?: BulkTimeRange
+    timeRange?: BulkTimeRange,
+    options?: RulesetPreflightOptions
   ): RulesetPreflightStats {
     const rulesetPath = this.getSettings().rulesetPath;
     const cachedRuleHashes = this.getCachedRuleHashes(config);
+    const includeRuleChanged = options?.includeRuleChanged !== false;
+    const includeMissingFields = options?.includeMissingFields === true;
+    const force = options?.force === true;
+    const fieldsSet = resolveFieldsFilterSet(options?.onlyField, options?.fieldsFilter);
+    const fieldsFilter = fieldsSet ? Array.from(fieldsSet) : undefined;
+    const forceOrField = force || fieldsFilter !== undefined;
+
+    const scopedRulesets = rulesetId
+      ? config.rulesets[rulesetId]
+        ? [config.rulesets[rulesetId]]
+        : []
+      : Object.values(config.rulesets);
+    const hasBodyHashTracking = scopedRulesets.some(
+      (ruleset) => ruleset.track_body_hash !== false
+    );
+
     const stats: RulesetPreflightStats = {
       totalGlobMatched: 0,
       filteredOut: 0,
       optOut: 0,
       outsideTimeRange: 0,
+      unseen: 0,
       ruleChanged: 0,
+      missingFields: 0,
+      upToDate: 0,
+      pending: 0,
+      hasBodyHashTracking,
       eligible: 0,
       samplePaths: [],
+      sampleItems: [],
     };
 
     for (const file of this.app.vault.getMarkdownFiles()) {
@@ -715,7 +791,7 @@ export class DecisionsRunner {
         continue;
       }
 
-      const anyEligible = matched.some(([, ruleset]) =>
+      const eligibleMatched = matched.filter(([, ruleset]) =>
         evaluateRulesetEligibility({
           filePath: file.path,
           frontmatter,
@@ -726,7 +802,7 @@ export class DecisionsRunner {
         }).eligible
       );
 
-      if (!anyEligible) {
+      if (eligibleMatched.length === 0) {
         stats.filteredOut += 1;
         continue;
       }
@@ -745,19 +821,71 @@ export class DecisionsRunner {
         continue;
       }
 
-      const hasRuleChanged = matched.some(
-        ([id, ruleset]) =>
-          classifyStampState(frontmatter, id, ruleset.version, {
-            ruleHash: cachedRuleHashes?.get(id),
-          }) === "rule_changed"
-      );
-      if (hasRuleChanged) {
+      let isUnseen = false;
+      let isRuleChanged = false;
+      const missingFieldSet = new Set<string>();
+
+      for (const [id, ruleset] of eligibleMatched) {
+        const stampState = classifyStampState(frontmatter, id, ruleset.version, {
+          ruleHash: cachedRuleHashes?.get(id),
+        });
+        if (stampState === "unseen") {
+          isUnseen = true;
+        } else if (stampState === "rule_changed") {
+          isRuleChanged = true;
+        } else {
+          for (const fieldName of getMissingFieldsForRuleset(
+            frontmatter,
+            ruleset,
+            fieldsFilter
+          )) {
+            missingFieldSet.add(fieldName);
+          }
+        }
+      }
+
+      const missingFieldNames = Array.from(missingFieldSet);
+      let isPending = false;
+      let sampleReason: PreflightSampleReason | undefined;
+
+      if (isUnseen) {
+        stats.unseen += 1;
+        isPending = true;
+        sampleReason = "new";
+      } else if (isRuleChanged) {
         stats.ruleChanged += 1;
+        if (forceOrField || includeRuleChanged) {
+          isPending = true;
+          sampleReason = "rule_changed";
+        }
+      } else {
+        stats.upToDate += 1;
+        if (missingFieldNames.length > 0) {
+          stats.missingFields += 1;
+          if (forceOrField || includeMissingFields) {
+            isPending = true;
+            sampleReason = "missing_fields";
+          }
+        } else if (forceOrField) {
+          isPending = true;
+          sampleReason = "recheck";
+        }
       }
 
       stats.eligible += 1;
-      if (stats.samplePaths.length < maxSamples) {
-        stats.samplePaths.push(file.path);
+      if (isPending) {
+        stats.pending += 1;
+        if (sampleReason && stats.sampleItems.length < maxSamples) {
+          const item: PreflightSampleItem = {
+            path: file.path,
+            reason: sampleReason,
+            ...(sampleReason === "missing_fields"
+              ? { missingFields: missingFieldNames }
+              : {}),
+          };
+          stats.sampleItems.push(item);
+          stats.samplePaths.push(file.path);
+        }
       }
     }
 
@@ -833,8 +961,8 @@ export class DecisionsRunner {
         }
       }
 
-      const eligibleCount = options?.includeCounts
-        ? this.getRulesetPreflight(config, rulesetId, 0).eligible
+      const preflight = options?.includeCounts
+        ? this.getRulesetPreflight(config, rulesetId, 0)
         : undefined;
 
       statuses.push({
@@ -843,7 +971,8 @@ export class DecisionsRunner {
         glob: ruleset.glob,
         activeState,
         activeDetail,
-        eligibleCount,
+        eligibleCount: preflight?.eligible,
+        pendingCount: preflight?.pending,
       });
     }
 
@@ -884,6 +1013,7 @@ export class DecisionsRunner {
     randomize?: boolean;
     rng?: () => number;
     includeRuleChanged?: boolean;
+    includeMissingFields?: boolean;
     force?: boolean;
     config?: DecisionsConfig;
     concurrency?: number;
@@ -958,6 +1088,7 @@ export class DecisionsRunner {
 
     const ruleHashes = await this.getRuleHashes(config);
     const includeRuleChanged = options?.includeRuleChanged !== false;
+    const includeMissingFields = options?.includeMissingFields === true;
 
     const result: BulkDryRunResult = {
       items: [],
@@ -1064,6 +1195,12 @@ export class DecisionsRunner {
           sawRuleChanged = true;
           return includeRuleChanged;
         }
+        if (stampState === "up_to_date") {
+          return (
+            includeMissingFields &&
+            getMissingFieldsForRuleset(frontmatterSnapshot, ruleset).length > 0
+          );
+        }
         return stampState === "unseen" || stampState === "note_changed";
       });
 
@@ -1127,6 +1264,7 @@ export class DecisionsRunner {
           force: options?.force,
           respectOptOut: options?.respectOptOut,
           includeRuleChanged,
+          includeMissingFields,
           fieldsFilter,
           existingMode,
           rulesetId: options?.rulesetId,
@@ -1283,6 +1421,7 @@ export class DecisionsRunner {
     timeRange?: BulkTimeRange;
     respectOptOut?: boolean;
     includeRuleChanged?: boolean;
+    includeMissingFields?: boolean;
     limit?: number;
     force?: boolean;
     config?: DecisionsConfig;
@@ -1353,6 +1492,7 @@ export class DecisionsRunner {
 
     const ruleHashes = await this.getRuleHashes(config);
     const includeRuleChanged = options?.includeRuleChanged !== false;
+    const includeMissingFields = options?.includeMissingFields === true;
 
     const summary: BulkApplyRunSummary = {
       applied: 0,
@@ -1481,6 +1621,12 @@ export class DecisionsRunner {
           sawRuleChanged = true;
           return includeRuleChanged;
         }
+        if (stampState === "up_to_date") {
+          return (
+            includeMissingFields &&
+            getMissingFieldsForRuleset(frontmatterSnapshot, ruleset).length > 0
+          );
+        }
         return stampState === "unseen" || stampState === "note_changed";
       });
 
@@ -1544,6 +1690,7 @@ export class DecisionsRunner {
           force: options?.force,
           respectOptOut: options?.respectOptOut,
           includeRuleChanged,
+          includeMissingFields,
           fieldsFilter,
           existingMode: effectiveExistingMode,
           rulesetId: options?.rulesetId,
