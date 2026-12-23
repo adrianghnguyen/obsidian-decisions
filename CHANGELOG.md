@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## 0.10.0
+
+Stable release promoting `0.10.0-beta.1`: bounded adaptive bulk concurrency (`Auto` at `200+` notes by default), serialized frontmatter writes, stop-early/resume recovery UX, and `"Perform dry run"` wording.
+
+- **Adaptive concurrency pool (`src/core/concurrency.ts`):** Added `AdaptiveConcurrencyPool` with a shared `429` pause gate, burst-debounced AIMD step-down (halves once per active pause window and ramps back up after sustained clean responses), deterministic output ordering, and immediate cross-worker abort on fatal errors or cancellation.
+- **Settings:** Added **Bulk concurrency** (`Auto` / `1` / `2` / `4` / `6` / `8`, default `Auto`) and **Parallel threshold (notes)** (default `200`, live-updates dropdown option text and description when edited).
+- **Two-stage parallel bulk runs:** Refactored `runBulkDryRun` and `runBulkApply` to pre-filter locally (Stage 1) and evaluate API calls through `AdaptiveConcurrencyPool` (Stage 2) while strictly serializing `processFrontMatter` writes via a promise chain so completed notes are stamped immediately for safe resume.
+- **Recovery UX & wording:** Replaced `"Run dry run"` with `"Perform dry run"` in bulk launch modal and CLI help; added live `· N parallel` progress indicator; kept parallel retry countdowns intact when another worker completes; matched `BulkReviewModal` stopped-early banner instructions to the exact footer button label; and added explicit resume instructions to `BulkApplyProgressModal` notices.
+
 ## 0.10.0-beta.1
 
 Added bounded adaptive bulk concurrency (`Auto` at `200+` notes by default), serialized frontmatter writes, clearer stop-early/resume recovery UX, and non-redundant dry-run wording.
