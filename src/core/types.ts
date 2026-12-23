@@ -39,7 +39,6 @@ export interface NoulFieldRule {
   instructions: string;
   write_mode?: WriteMode;
   threshold?: number;
-  flag_above?: number;
   criteria?: NoulFieldCriteria;
 }
 
@@ -198,7 +197,6 @@ export type FieldEvaluationStatus =
   | "apply"
   | "triage"
   | "skip_existing"
-  | "risk_flagged"
   | "missing_answer";
 
 export interface FieldEvaluation {
@@ -206,7 +204,6 @@ export interface FieldEvaluation {
   type: FieldRule["type"];
   status: FieldEvaluationStatus;
   writeMode?: WriteMode;
-  isFlagAbove?: boolean;
   hasCustomThreshold?: boolean;
   triageSkipped?: boolean;
   appliedBestGuess?: boolean;

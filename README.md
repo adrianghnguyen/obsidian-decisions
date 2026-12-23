@@ -61,7 +61,7 @@ daily-notes:
 Raw `.yaml` / `.yml` files with a top-level `rulesets:` mapping continue to work unchanged.
 
 ### Question Types
-- **`noul`**: Yes/no probability. Use `threshold` for standard confidence gating, or `flag_above` (e.g., `0.15`) for asymmetric risk checks like PII/secrets.
+- **`noul`**: Yes/no probability. Writes `true`/`false` (`p(true) >= 0.5`) when `confidence >= threshold` (default `auto_apply_threshold` or `0.85`).
 - **`choice`**: Single-select over 2–255 named criteria options.
 - **`score`**: Ordered rubric over 2–255 levels. If the winning level label starts with an integer (e.g., `"1 - Very low"`), that integer is written; otherwise the 0-based index is written.
 - **`tag_rules`**: Controlled multi-label tagging where each candidate tag is evaluated as a batched `noul` question and appended to frontmatter `tags` only if its probability meets `threshold`.
@@ -88,7 +88,7 @@ decisions_state:
 - **Classify active note (apply now)** — Evaluate and apply matching rulesets immediately.
 - **Force re-classify active note (preview)** — Ignore `decisions_state` stamps and preview a fresh evaluation.
 - **Run incremental catch-up across vault** — When **Require dry-run approval for bulk runs** is enabled (default), evaluates up to your batch cap (default `50`) and opens the summary + lazy diff review modal before writing anything.
-- **Bulk classify / backfill (dry-run & approve)…** — Choose a ruleset (or all), optional single-field backfill, batch cap (`20` / `50` / `100` / `250` / `All`), and force re-evaluation. Supports value distributions, triage/risk filtering, collapsed lazy per-file diffs (paginated at 50 rows/page), Markdown report export, and a stale-edit guard that skips notes modified after the dry run.
+- **Bulk classify / backfill (dry-run & approve)…** — Choose a ruleset (or all), optional single-field backfill, batch cap (`20` / `50` / `100` / `250` / `All`), and force re-evaluation. Supports value distributions, triage filtering, collapsed lazy per-file diffs (paginated at 50 rows/page), Markdown report export, and a stale-edit guard that skips notes modified after the dry run.
 
 ## Agent Skill & Obsidian CLI
 

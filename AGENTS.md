@@ -23,7 +23,7 @@ CI (`.github/workflows/ci.yml`) runs `typecheck` → `test` → `build` on Node 
   - `glob.ts` — Pure glob matcher (`*`, `**`, `?`, `{a,b}`).
   - `state.ts` — Frontmatter stripping, Web Crypto SHA-256 8-char body hashing, flat `decisions_state` list helpers, `decisions_skip`.
   - `decisions-client.ts` — Thin REST client over injectable `HttpTransport`.
-  - `evaluator.ts` — Maps ruleset fields/tag_rules to API questions and evaluates responses into `EvaluationPlan` (handling `fill_if_empty`, `update`, `flag_above`, `append_tags`, `needs_triage`, `decisions_state`).
+  - `evaluator.ts` — Maps ruleset fields/tag_rules to API questions and evaluates responses into `EvaluationPlan` (handling `fill_if_empty`, `update`, `append_tags`, `needs_triage`, `decisions_state`).
   - `diff.ts` — Pure frontmatter diff simulator, bulk summary/distribution aggregator, and capped Markdown dry-run report renderer.
 - **`src/plugin/`** — Thin Obsidian wrapper.
   - `settings.ts` — Plugin settings, per-device `localStorage` `autoRunEnabled` toggle, `app.secretStorage` lookup (default secret ID: `gemini-api-key`).
@@ -43,5 +43,6 @@ CI (`.github/workflows/ci.yml`) runs `typecheck` → `test` → `build` on Node 
 - **Target ES2022:** Keep `tsconfig.json` `compilerOptions.target` and `esbuild.config.mjs` `target` at `ES2022` (Obsidian 1.15+ rejects ES5 subclassing of native `Plugin`).
 - **Mobile compatibility:** `isDesktopOnly: false`. Do not import `node:crypto`, `node:fs`, or `electron` inside `src/`. Use Web Crypto (`globalThis.crypto.subtle`) and Obsidian APIs (`requestUrl`, `app.vault`, `app.fileManager`, `app.secretStorage`).
 - **Secrets:** Never store API keys in synced `data.json`. Always use `app.secretStorage`.
+- **Keep the bundled Agent Skill in sync:** Whenever making large or user-visible changes to the plugin (schema fields, evaluation/threshold behavior, triage modes, CLI commands, or recommended workflows), update `skills/obsidian-decisions/SKILL.md` in the same change so the skill that ships with the plugin stays accurate.
 - **Deploy (sandbox first):** Copy `main.js`, `manifest.json`, and `styles.css` to your sandbox vault's `.obsidian/plugins/obsidian-decisions/` directory (e.g., `plugin-sandbox-Obsidian` or `seek-smoke-50`) and reload via `obsidian vault=<name> plugin:reload id=obsidian-decisions`. Promote to `adrian-personal` only when explicitly requested.
 - **Sandbox UI test fixtures (`plugin-sandbox-Obsidian`):** Persisting targeted test rulesets and fixture notes in the sandbox vault for live UI/state testing is encouraged. Keep existing UI test fixtures intact and add new ones as needed to cover additional cases rather than deleting them after each pass.

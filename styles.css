@@ -121,10 +121,6 @@
   color: var(--color-orange);
 }
 
-.decisions-help-label.is-risk {
-  color: var(--color-red);
-}
-
 .decisions-help-desc {
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
@@ -182,11 +178,6 @@
 .decisions-badge-skip {
   background: var(--background-modifier-hover);
   color: var(--text-muted);
-}
-
-.decisions-badge-risk {
-  background: color-mix(in srgb, var(--color-red) 18%, transparent);
-  color: var(--color-red);
 }
 
 .decisions-badge-guess {
@@ -490,10 +481,6 @@
   background: var(--color-green);
 }
 
-.decisions-hist-bar.is-risk {
-  background: var(--color-red);
-}
-
 .decisions-hist-bar.is-partial {
   opacity: 0.65;
 }
@@ -685,10 +672,6 @@
   color: var(--color-orange);
 }
 
-.decisions-dist-bar-label.is-risk {
-  color: var(--color-red);
-}
-
 .decisions-dist-bar-label.is-skip {
   color: var(--text-muted);
 }
@@ -708,10 +691,6 @@
 
 .decisions-dist-bar-fill.is-triage {
   background: var(--color-orange);
-}
-
-.decisions-dist-bar-fill.is-risk {
-  background: var(--color-red);
 }
 
 .decisions-dist-bar-fill.is-skip {
@@ -1717,10 +1696,6 @@
   white-space: nowrap;
 }
 
-.decisions-spatial-right.is-risk {
-  color: var(--color-red);
-}
-
 .decisions-swim-wrap {
   position: relative;
   padding-top: 20px;
@@ -2260,10 +2235,6 @@
 
 .decisions-meter-fill.is-apply {
   background: var(--color-green);
-}
-
-.decisions-meter-fill.is-risk {
-  background: var(--color-red);
 }
 
 .decisions-meter-fill.is-skip {

@@ -1306,7 +1306,7 @@ export class DecisionsRunner {
           if (
             plan.triageSuggestions.length > 0 ||
             plan.fieldEvaluations.some(
-              (ev) => ev.status === "triage" || ev.status === "risk_flagged"
+              (ev) => ev.status === "triage"
             )
           ) {
             hasTriageOrRisk = true;
@@ -1789,7 +1789,7 @@ export class DecisionsRunner {
   async updateRulesetThreshold(
     rulesetId: string,
     newThreshold: number,
-    field?: { name: string; key: "threshold" | "flag_above" }
+    field?: { name: string; key: "threshold" }
   ): Promise<{ saved: boolean; changed: boolean; error?: string }> {
     const { rulesetPath } = this.getSettings();
     const abstract = this.app.vault.getAbstractFileByPath(rulesetPath);

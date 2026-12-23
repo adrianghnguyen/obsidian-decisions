@@ -51,7 +51,7 @@ daily-notes:
     contains_pii:
       type: noul
       write_mode: update
-      flag_above: 0.15            # asymmetric risk check
+      threshold: 0.85
       instructions: "Contains personal PII or secrets?"
   tag_rules:
     threshold: 0.80
@@ -64,9 +64,7 @@ daily-notes:
 
 ## Question Primitives
 
-- **`noul`** (yes/no probability):
-  - Standard mode: writes `true`/`false` when `confidence >= threshold` (default `auto_apply_threshold` or `0.85`); otherwise routes to `needs_triage`.
-  - Asymmetric risk mode (`flag_above`): sets boolean `p(true) >= flag_above`. Use low values (`0.10–0.20`) for PII, secrets, confidential info, or tax checks where false negatives are costly.
+- **`noul`** (yes/no probability): writes `true`/`false` (`p(true) >= 0.5`) when `confidence >= threshold` (default `auto_apply_threshold` or `0.85`); otherwise routes through `triage_mode`.
 - **`choice`** (single-select, 2–255 options): `criteria` maps option ID → description. Writes the winning ID when `confidence >= threshold`; otherwise logs top-2 options to `triage_suggestions`.
 - **`score`** (ordered rubric, 2–255 levels): `criteria` is an ordered array of rubric strings. If the winning level begins with an integer (e.g., `"1 - Very low"`), that integer is written; otherwise the 0-based index is written.
 - **`tag_rules`** (`write_mode: append_tags`): each candidate tag becomes a batched `noul` check. Leading `#` is stripped for Obsidian YAML `tags` and deduplicated case-insensitively.
@@ -87,7 +85,7 @@ daily-notes:
 4. **Control low-confidence triage noise (`triage_mode`):** Optional at root or per-ruleset (default: plugin setting `defaultTriageMode`, initially `skip_flags`).
    - `skip_flags` — leave uncertain fields blank and omit `needs_triage` / `triage_suggestions` (default).
    - `write_flags` — leave uncertain fields blank and write `needs_triage: true` + `triage_suggestions` when confidence falls below threshold.
-   - `apply_best_guess` — write the AI's top guess for empty uncertain (or `write_mode: update`) fields even though confidence is below threshold, omitting review flags. Never overwrites existing `fill_if_empty` values or suppresses asymmetric `flag_above` risk alerts.
+   - `apply_best_guess` — write the AI's top guess for empty uncertain (or `write_mode: update`) fields even though confidence is below threshold, omitting review flags. Never overwrites existing `fill_if_empty` values.
 5. **Dry-run before bulk edits:** Test new/edited rulesets on one note with dry-run preview first, then run **Bulk classify / backfill** with a small cap (`20` or `50`). Capped batches resume cleanly via `decisions_state`.
 6. **Secrets stay in Keychain:** Never place API keys inside `data.json`, `decision-plugin.md`, or `.agents/`. The plugin reads the key from Obsidian Secret Storage (`app.secretStorage`, default ID `gemini-api-key`).
 

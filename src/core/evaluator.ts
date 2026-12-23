@@ -134,18 +134,6 @@ export function valuesEqual(a: unknown, b: unknown): boolean {
   return false;
 }
 
-export function isAsymmetricFlagClear(ev: FieldEvaluation): boolean {
-  return (
-    ev.type === "noul" &&
-    ev.existingValue === true &&
-    ev.proposedValue === false &&
-    ev.wouldChange &&
-    !ev.meetsThreshold &&
-    ev.status === "skip_existing" &&
-    (ev.detail?.includes("thr=") ?? false)
-  );
-}
-
 export function isOverwriteEligibleEvaluation(
   ev: FieldEvaluation,
   existingMode: ExistingValueMode
@@ -154,15 +142,7 @@ export function isOverwriteEligibleEvaluation(
   if (!isNonEmptyValue(ev.existingValue) || !ev.wouldChange || ev.proposedValue === undefined) {
     return false;
   }
-  if (ev.meetsThreshold && (ev.status === "apply" || ev.status === "risk_flagged")) {
-    return true;
-  }
-  // Allow explicit manual check for asymmetric noul true -> false in review_overwrites only
-  // (never pre-checked in either mode).
-  if (isAsymmetricFlagClear(ev)) {
-    return true;
-  }
-  return false;
+  return ev.meetsThreshold && ev.status === "apply";
 }
 
 export function shouldPrecheckOverwrite(
@@ -173,8 +153,7 @@ export function shouldPrecheckOverwrite(
   if (!isNonEmptyValue(ev.existingValue) || !ev.wouldChange || ev.proposedValue === undefined) {
     return false;
   }
-  if (isAsymmetricFlagClear(ev)) return false;
-  return ev.meetsThreshold && (ev.status === "apply" || ev.status === "risk_flagged");
+  return ev.meetsThreshold && ev.status === "apply";
 }
 
 function computeScoreDelta(
@@ -259,10 +238,7 @@ function evaluateField(
   const existingValue = frontmatter[fieldName];
   const hasExisting = isNonEmptyValue(existingValue);
   const answer = response.answers[fieldName];
-  const defaultThr =
-    rule.type === "noul" && rule.flag_above !== undefined
-      ? rule.flag_above
-      : rule.threshold ?? rulesetDefaultThreshold;
+  const defaultThr = rule.threshold ?? rulesetDefaultThreshold;
 
   if (!answer) {
     return {
@@ -284,30 +260,17 @@ function evaluateField(
   let thresholdUsed: number;
   let meetsThreshold: boolean;
   let detail: string;
-  const isFlagAbove = rule.type === "noul" && rule.flag_above !== undefined;
-  const hasCustomThreshold = !isFlagAbove && rule.threshold !== undefined;
+  const hasCustomThreshold = rule.threshold !== undefined;
   let baseTriageMessage: string | undefined;
 
   if (rule.type === "noul" && answer.type === "noul") {
-    if (rule.flag_above !== undefined) {
-      const flagged = answer.noul >= rule.flag_above;
-      proposedValue = flagged;
-      probabilityOrConfidence = answer.noul;
-      thresholdUsed = rule.flag_above;
-      meetsThreshold = flagged;
-      detail = `p(true)=${formatProb(answer.noul)}, thr=${formatProb(rule.flag_above)}`;
-      if (flagged) {
-        baseTriageMessage = `${fieldName}: flagged (p=${formatProb(answer.noul)} >= ${formatProb(rule.flag_above)})`;
-      }
-    } else {
-      thresholdUsed = rule.threshold ?? rulesetDefaultThreshold;
-      proposedValue = answer.noul >= 0.5;
-      probabilityOrConfidence = answer.confidence;
-      meetsThreshold = answer.confidence >= thresholdUsed;
-      detail = `p(true)=${formatProb(answer.noul)}, conf=${formatProb(answer.confidence)}`;
-      if (!meetsThreshold) {
-        baseTriageMessage = `${fieldName}: ${String(proposedValue)} (${detail})`;
-      }
+    thresholdUsed = rule.threshold ?? rulesetDefaultThreshold;
+    proposedValue = answer.noul >= 0.5;
+    probabilityOrConfidence = answer.confidence;
+    meetsThreshold = answer.confidence >= thresholdUsed;
+    detail = `p(true)=${formatProb(answer.noul)}, conf=${formatProb(answer.confidence)}`;
+    if (!meetsThreshold) {
+      baseTriageMessage = `${fieldName}: ${String(proposedValue)} (${detail})`;
     }
   } else if (rule.type === "choice" && answer.type === "choice") {
     thresholdUsed = rule.threshold ?? rulesetDefaultThreshold;
@@ -333,7 +296,6 @@ function evaluateField(
       type: rule.type,
       status: "missing_answer",
       writeMode,
-      ...(isFlagAbove ? { isFlagAbove: true } : {}),
       ...(hasCustomThreshold ? { hasCustomThreshold: true } : {}),
       existingValue,
       wouldChange: false,
@@ -348,7 +310,6 @@ function evaluateField(
   const delta = computeScoreDelta(rule.type, existingValue, proposedValue);
   const metaFlags = {
     writeMode,
-    ...(isFlagAbove ? { isFlagAbove: true } : {}),
     ...(hasCustomThreshold ? { hasCustomThreshold: true } : {}),
   };
 
@@ -388,23 +349,6 @@ function evaluateField(
       };
     }
 
-    if (isFlagAbove) {
-      return {
-        field: fieldName,
-        type: "noul",
-        status: meetsThreshold ? "risk_flagged" : "skip_existing",
-        ...metaFlags,
-        existingValue,
-        proposedValue,
-        wouldChange: true,
-        meetsThreshold,
-        probabilityOrConfidence,
-        thresholdUsed,
-        detail,
-        triageMessage: meetsThreshold ? baseTriageMessage : undefined,
-      };
-    }
-
     if (meetsThreshold) {
       return {
         field: fieldName,
@@ -441,23 +385,6 @@ function evaluateField(
   }
 
   // Empty field or write_mode: update
-  if (isFlagAbove) {
-    return {
-      field: fieldName,
-      type: "noul",
-      status: meetsThreshold ? "risk_flagged" : "apply",
-      ...metaFlags,
-      existingValue,
-      proposedValue,
-      wouldChange,
-      meetsThreshold,
-      probabilityOrConfidence,
-      thresholdUsed,
-      detail,
-      triageMessage: meetsThreshold ? baseTriageMessage : undefined,
-    };
-  }
-
   return {
     field: fieldName,
     type: rule.type,
@@ -513,7 +440,7 @@ export function evaluateRulesetResponse(options: EvaluateOptions): EvaluationPla
     );
     fieldEvaluations.push(evaluation);
 
-    if (evaluation.status === "apply" || evaluation.status === "risk_flagged") {
+    if (evaluation.status === "apply") {
       fieldPatches[fieldName] = evaluation.proposedValue;
     } else if (
       existingMode === "respect_rules" &&

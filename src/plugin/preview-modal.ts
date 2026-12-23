@@ -9,7 +9,6 @@ import {
   makeOverwriteKey,
 } from "../core/diff";
 import {
-  isAsymmetricFlagClear,
   isOverwriteEligibleEvaluation,
   shouldPrecheckOverwrite,
 } from "../core/evaluator";
@@ -46,12 +45,6 @@ function getBadgeInfo(ev: FieldEvaluation): {
         cls: "decisions-badge decisions-badge-apply",
         tooltip: "Met your confidence threshold and will be written",
       };
-    case "risk_flagged":
-      return {
-        label: "Risk alert",
-        cls: "decisions-badge decisions-badge-risk",
-        tooltip: "Sensitive-content check crossed its alert threshold — marks true and flags the note",
-      };
     case "triage":
       return {
         label: "Needs review",
@@ -79,7 +72,7 @@ export interface DecisionsPreviewModalOptions {
   onSaveThreshold?: (
     rulesetId: string,
     newThreshold: number,
-    field?: { name: string; key: "threshold" | "flag_above" }
+    field?: { name: string; key: "threshold" }
   ) => Promise<{ saved: boolean; changed: boolean; error?: string }>;
 }
 
@@ -99,7 +92,6 @@ export class DecisionsPreviewModal extends Modal {
       rulesetId: string;
       field: string;
       value: number;
-      isFlagAbove: boolean;
       hasCustomThreshold: boolean;
     }
   >();
@@ -135,7 +127,6 @@ export class DecisionsPreviewModal extends Modal {
               rulesetId: plan.rulesetId,
               field: ev.field,
               value: ev.thresholdUsed,
-              isFlagAbove: ev.isFlagAbove === true,
               hasCustomThreshold: ev.hasCustomThreshold === true,
             });
           }
@@ -152,7 +143,7 @@ export class DecisionsPreviewModal extends Modal {
     if (!info) return 0.85;
     const fieldOverride = this.fieldThresholdOverrides.get(fieldKey);
     if (fieldOverride !== undefined) return fieldOverride;
-    if (!info.isFlagAbove && !info.hasCustomThreshold) {
+    if (!info.hasCustomThreshold) {
       const rulesetOverride = this.thresholdOverrides.get(info.rulesetId);
       if (rulesetOverride !== undefined) return rulesetOverride;
     }
@@ -175,8 +166,8 @@ export class DecisionsPreviewModal extends Modal {
           return false;
         }
         const info = this.savedFieldThresholds.get(makeOverwriteKey(plan.rulesetId, ev.field));
-        if (!info) return !ev.hasCustomThreshold && !ev.isFlagAbove;
-        return !info.hasCustomThreshold && !info.isFlagAbove;
+        if (!info) return !ev.hasCustomThreshold;
+        return !info.hasCustomThreshold;
       })
       .map((ev) => ev.field);
   }
@@ -185,7 +176,7 @@ export class DecisionsPreviewModal extends Modal {
     label: string;
     rulesetId: string;
     nextValue: number;
-    field?: { name: string; key: "threshold" | "flag_above" };
+    field?: { name: string; key: "threshold" };
     overrideKind: "ruleset" | "field";
     overrideKey: string;
   }> {
@@ -193,7 +184,7 @@ export class DecisionsPreviewModal extends Modal {
       label: string;
       rulesetId: string;
       nextValue: number;
-      field?: { name: string; key: "threshold" | "flag_above" };
+      field?: { name: string; key: "threshold" };
       overrideKind: "ruleset" | "field";
       overrideKey: string;
     }> = [];
@@ -223,7 +214,7 @@ export class DecisionsPreviewModal extends Modal {
           nextValue: override,
           field: {
             name: info.field,
-            key: info.isFlagAbove ? "flag_above" : "threshold",
+            key: "threshold",
           },
           overrideKind: "field",
           overrideKey: fieldKey,
@@ -239,7 +230,7 @@ export class DecisionsPreviewModal extends Modal {
     nextVal: number,
     overrideKind: "ruleset" | "field",
     overrideKey: string,
-    field?: { name: string; key: "threshold" | "flag_above" }
+    field?: { name: string; key: "threshold" }
   ): Promise<boolean> {
     if (!this.onSaveThreshold) return false;
     const res = await this.onSaveThreshold(rulesetId, nextVal, field);
@@ -252,7 +243,7 @@ export class DecisionsPreviewModal extends Modal {
       this.savedThresholds.set(rulesetId, nextVal);
       this.thresholdOverrides.delete(rulesetId);
       for (const info of this.savedFieldThresholds.values()) {
-        if (info.rulesetId === rulesetId && !info.hasCustomThreshold && !info.isFlagAbove) {
+        if (info.rulesetId === rulesetId && !info.hasCustomThreshold) {
           info.value = nextVal;
         }
       }
@@ -261,9 +252,7 @@ export class DecisionsPreviewModal extends Modal {
       const info = this.savedFieldThresholds.get(overrideKey);
       if (info) {
         info.value = nextVal;
-        if (!info.isFlagAbove) {
-          info.hasCustomThreshold = true;
-        }
+        info.hasCustomThreshold = true;
       }
       this.fieldThresholdOverrides.delete(overrideKey);
       new Notice(`Updated ${field?.name ?? overrideKey} threshold to ${pct}%.`);
@@ -354,13 +343,6 @@ export class DecisionsPreviewModal extends Modal {
       triageCol.createDiv({
         cls: "decisions-help-desc",
         text: "The AI wasn't sure enough. Leave it blank, flag it for review, or apply its top guess — or drag the blue tick to adjust the cutoff.",
-      });
-
-      const riskCol = helpGrid.createDiv({ cls: "decisions-help-item" });
-      riskCol.createSpan({ cls: "decisions-help-label is-risk", text: "Risk alert" });
-      riskCol.createDiv({
-        cls: "decisions-help-desc",
-        text: "A sensitive-content check crossed its alert threshold, so the note is marked true and flagged for review.",
       });
     }
 
@@ -465,7 +447,7 @@ export class DecisionsPreviewModal extends Modal {
             const info = this.savedFieldThresholds.get(
               makeOverwriteKey(plan.rulesetId, ev.field)
             );
-            return info ? info.hasCustomThreshold || info.isFlagAbove : false;
+            return info ? info.hasCustomThreshold : false;
           })
           .map((ev) => ev.field);
 
@@ -609,12 +591,6 @@ export class DecisionsPreviewModal extends Modal {
               this.render();
             });
             labelEl.createSpan({ text: valueText });
-            if (isAsymmetricFlagClear(rawEv)) {
-              labelEl.createSpan({
-                cls: "decisions-preview-meta",
-                text: " (manual clear)",
-              });
-            }
           } else if (guessSelectable) {
             const key = makeOverwriteKey(plan.rulesetId, rawEv.field);
             const labelEl = valueCell.createEl("label", {
@@ -640,7 +616,6 @@ export class DecisionsPreviewModal extends Modal {
           const confCell = row.createDiv({ cls: "decisions-single-prop-conf" });
           const fieldKey = makeOverwriteKey(plan.rulesetId, ev.field);
           const fieldInfo = this.savedFieldThresholds.get(fieldKey);
-          const isRisk = fieldInfo?.isFlagAbove === true;
           const isMod = this.isFieldThresholdModified(fieldKey);
           const isInlineOpen = this.editingInlineFieldKey === fieldKey;
 
@@ -651,10 +626,10 @@ export class DecisionsPreviewModal extends Modal {
             });
           } else if (fieldInfo && ev.status !== "missing_answer") {
             hasAnyMeter = true;
-            const spanMin = isRisk ? 0 : 50;
+            const spanMin = 50;
             const spanMax = 100;
-            const minPct = isRisk ? 5 : 50;
-            const maxPct = isRisk ? 95 : 99;
+            const minPct = 50;
+            const maxPct = 99;
             const savedPct = Math.round(fieldInfo.value * 100);
             const curPct = Math.round(this.getEffectiveFieldThreshold(fieldKey) * 100);
             const confPctDisplay = Math.round(ev.probabilityOrConfidence * 100);
@@ -669,7 +644,6 @@ export class DecisionsPreviewModal extends Modal {
               Math.min(99, Math.max(0, ((pctVal - spanMin) / (spanMax - spanMin)) * 100));
 
             const fillKindCls = (meets: boolean): string => {
-              if (isRisk) return meets ? "is-risk" : "is-skip";
               if (meets) return "is-apply";
               if (ev.appliedBestGuess) return "is-guess";
               if (this.triageMode === "write_flags") return "is-triage";
@@ -688,9 +662,7 @@ export class DecisionsPreviewModal extends Modal {
               attr: {
                 role: "slider",
                 tabindex: "0",
-                "aria-label": isRisk
-                  ? `Alert threshold for ${ev.field}`
-                  : `Minimum confidence for ${ev.field}`,
+                "aria-label": `Minimum confidence for ${ev.field}`,
                 "aria-valuemin": String(minPct),
                 "aria-valuemax": String(maxPct),
                 "aria-valuenow": String(curPct),
@@ -710,14 +682,12 @@ export class DecisionsPreviewModal extends Modal {
             const cutTick = trackEl.createDiv({ cls: "decisions-meter-cutoff-tick" });
             cutTick.style.left = `${cutPos(curPct)}%`;
 
-            const pillTip = isRisk
-              ? "Risk alert threshold — click to adjust"
-              : fieldInfo.hasCustomThreshold
-                ? "Custom threshold — click to adjust"
-                : "Uses ruleset default — click to customize";
+            const pillTip = fieldInfo.hasCustomThreshold
+              ? "Custom threshold — click to adjust"
+              : "Uses ruleset default — click to customize";
             const pillBtn = meterRow.createEl("button", {
               cls: `decisions-min-pill${isMod ? " is-modified" : isInlineOpen ? " is-selected" : ""}`,
-              text: isRisk ? `risk ≥${curPct}%` : `min ${curPct}%`,
+              text: `min ${curPct}%`,
               attr: { type: "button", "aria-label": pillTip },
             });
             pillBtn.addEventListener("click", () => {
@@ -726,10 +696,9 @@ export class DecisionsPreviewModal extends Modal {
             });
 
             const commitFieldPct = (nextPct: number): void => {
-              const base =
-                !isRisk && !fieldInfo.hasCustomThreshold
-                  ? this.thresholdOverrides.get(plan.rulesetId) ?? fieldInfo.value
-                  : fieldInfo.value;
+              const base = !fieldInfo.hasCustomThreshold
+                ? this.thresholdOverrides.get(plan.rulesetId) ?? fieldInfo.value
+                : fieldInfo.value;
               if (nextPct === Math.round(base * 100)) {
                 this.fieldThresholdOverrides.delete(fieldKey);
               } else {
@@ -740,7 +709,7 @@ export class DecisionsPreviewModal extends Modal {
 
             const previewMeter = (pctVal: number): void => {
               cutTick.style.left = `${cutPos(pctVal)}%`;
-              pillBtn.setText(isRisk ? `risk ≥${pctVal}%` : `min ${pctVal}%`);
+              pillBtn.setText(`min ${pctVal}%`);
               trackEl.setAttr("aria-valuenow", String(pctVal));
               fillEl.className = `decisions-meter-fill ${fillKindCls(
                 ev.probabilityOrConfidence >= pctVal / 100
@@ -802,7 +771,7 @@ export class DecisionsPreviewModal extends Modal {
               const inlineBar = confCell.createDiv({ cls: "decisions-inline-threshold" });
               inlineBar.createSpan({
                 cls: "decisions-preview-meta",
-                text: isRisk ? `Alert for ${ev.field}:` : `Min for ${ev.field}:`,
+                text: `Min for ${ev.field}:`,
               });
               const slider = inlineBar.createEl("input", {
                 type: "range",
@@ -852,7 +821,7 @@ export class DecisionsPreviewModal extends Modal {
                       fieldKey,
                       {
                         name: fieldInfo.field,
-                        key: isRisk ? "flag_above" : "threshold",
+                        key: "threshold",
                       }
                     );
                     if (ok) {

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   buildQuestionsForRuleset,
   evaluateRulesetResponse,
-  isAsymmetricFlagClear,
   isOverwriteEligibleEvaluation,
   normalizeTagName,
   parseScoreRubricValue,
@@ -40,7 +39,7 @@ const sampleRuleset: RulesetConfig = {
     contains_pii: {
       type: "noul",
       write_mode: "update",
-      flag_above: 0.15,
+      threshold: 0.75,
       instructions: "Contains PII?",
     },
   },
@@ -67,7 +66,7 @@ describe("evaluator", () => {
     expect(parseScoreRubricValue(["Low", "Medium", "High"], 1.1)).toBe(1);
   });
 
-  it("applies high-confidence answers, flags asymmetric risk, and deduplicates tags", () => {
+  it("applies high-confidence answers, uses standard noul threshold, and deduplicates tags", () => {
     const { questions, tagKeyMap } = buildQuestionsForRuleset(sampleRuleset);
     expect(Object.keys(questions)).toContain("primary_theme");
     expect(Object.keys(questions)).toContain("__tag__0");
@@ -92,7 +91,7 @@ describe("evaluator", () => {
         },
         contains_pii: {
           type: "noul",
-          noul: 0.22, // >= flag_above 0.15
+          noul: 0.22, // < 0.5 -> false, confidence 0.78 >= threshold 0.75
           confidence: 0.78,
         },
         __tag__0: { type: "noul", noul: 0.85, confidence: 0.85 }, // #idea (already exists)
@@ -115,11 +114,10 @@ describe("evaluator", () => {
       primary_theme: "work",
       mood: 4,
       has_blocker: true,
-      contains_pii: true,
+      contains_pii: false,
     });
     expect(plan.tagsToAdd).toEqual(["decision"]);
-    expect(plan.triageSuggestions).toHaveLength(1);
-    expect(plan.triageSuggestions[0]).toContain("contains_pii: flagged");
+    expect(plan.triageSuggestions).toHaveLength(0);
     expect(plan.nextDecisionsState).toEqual(["daily-notes@v2:a4f9c12b"]);
   });
 
@@ -165,7 +163,7 @@ describe("evaluator", () => {
 
     expect(plan.fieldPatches).toEqual({
       has_blocker: false, // update mode overwrites
-      contains_pii: false, // below flag_above
+      contains_pii: false, // update mode overwrites
     });
     expect(plan.fieldEvaluations.find((e) => e.field === "mood")?.status).toBe(
       "skip_existing"
@@ -314,7 +312,7 @@ describe("evaluator", () => {
           confidence: 0.9, // meets threshold
         },
         has_blocker: { type: "noul", noul: 0.1, confidence: 0.9 },
-        contains_pii: { type: "noul", noul: 0.05, confidence: 0.95 }, // below flag_above 0.15
+        contains_pii: { type: "noul", noul: 0.05, confidence: 0.95 }, // meets threshold 0.75
         __tag__0: { type: "noul", noul: 0.1, confidence: 0.9 },
         __tag__1: { type: "noul", noul: 0.1, confidence: 0.9 },
         __tag__2: { type: "noul", noul: 0.1, confidence: 0.9 },
@@ -338,7 +336,7 @@ describe("evaluator", () => {
       frontmatter: {
         primary_theme: "work",
         mood: 4,
-        contains_pii: true, // would flip true -> false below flag_above
+        contains_pii: true, // standard overwrite when confidence meets threshold
       },
       response,
       tagKeyMap,
@@ -346,10 +344,11 @@ describe("evaluator", () => {
       existingMode: "overwrite_changed",
     });
 
-    // Only eligible changed field (mood) enters fieldPatches; primary_theme is triage and contains_pii stays kept
+    // Eligible changed fields (mood, contains_pii) enter fieldPatches; primary_theme is triage
     expect(plan.fieldPatches).toEqual({
       mood: 3,
       has_blocker: false,
+      contains_pii: false,
     });
     expect(plan.proposedOverwrites).toEqual({});
     expect(plan.triageSuggestions).toEqual([]); // don't pollute triage_suggestions on overwrite failures
@@ -365,12 +364,12 @@ describe("evaluator", () => {
     expect(isOverwriteEligibleEvaluation(themeEv, "review_overwrites")).toBe(false);
 
     const piiEv = plan.fieldEvaluations.find((e) => e.field === "contains_pii")!;
-    expect(piiEv.status).toBe("skip_existing");
+    expect(piiEv.status).toBe("apply");
     expect(piiEv.proposedValue).toBe(false);
     expect(piiEv.wouldChange).toBe(true);
-    expect(piiEv.meetsThreshold).toBe(false);
-    expect(isAsymmetricFlagClear(piiEv)).toBe(true);
-    expect(shouldPrecheckOverwrite(piiEv, "overwrite_changed")).toBe(false);
+    expect(piiEv.meetsThreshold).toBe(true);
+    expect(shouldPrecheckOverwrite(piiEv, "overwrite_changed")).toBe(true);
+    expect(shouldPrecheckOverwrite(piiEv, "review_overwrites")).toBe(false);
     expect(isOverwriteEligibleEvaluation(piiEv, "review_overwrites")).toBe(true);
   });
 
