@@ -201,6 +201,19 @@ export function renderRulesetPanel(
           text: badgeText,
         });
         countEl.setAttr("title", badgeTooltip);
+
+        if (eligible > 0 && topBlocker) {
+          const backfillPill = rightGroup.createSpan({
+            cls: "decisions-ruleset-count is-needs-backfill",
+            text: `+${topBlocker.blockedNoteCount} backfill`,
+          });
+          backfillPill.setAttr(
+            "title",
+            `${topBlocker.blockedNoteCount} more ${
+              topBlocker.blockedNoteCount === 1 ? "note needs" : "notes need"
+            } ${topBlocker.rulesetId} (${topBlocker.missingFields.join(", ")})`
+          );
+        }
       }
 
       // Secondary line: prerequisite hint, exact skip detail, or glob

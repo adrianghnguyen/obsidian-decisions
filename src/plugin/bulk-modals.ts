@@ -394,10 +394,20 @@ export class BulkRunConfigModal extends Modal {
 
     const totalExcluded =
       preflight.filteredOut + preflight.outsideTimeRange + preflight.optOut;
-    if (totalExcluded > 0) {
+    const prereqBlockedCount = topBlocker?.blockedNoteCount ?? 0;
+    const otherExcludedCount = Math.max(0, totalExcluded - prereqBlockedCount);
+    if (prereqBlockedCount > 0) {
+      pills.push({
+        text: `${prereqBlockedCount} waiting on prerequisite`,
+        cls: "decisions-preflight-pill is-prereq",
+        title: `Missing fields produced by ${topBlocker.rulesetId}: ${topBlocker.missingFields.join(", ")}`,
+      });
+    }
+    if (otherExcludedCount > 0) {
       const excludedParts: string[] = [];
-      if (preflight.filteredOut > 0) {
-        excludedParts.push(`${preflight.filteredOut} filtered out`);
+      const nonPrereqFiltered = Math.max(0, preflight.filteredOut - prereqBlockedCount);
+      if (nonPrereqFiltered > 0) {
+        excludedParts.push(`${nonPrereqFiltered} filtered out`);
       }
       if (preflight.outsideTimeRange > 0) {
         excludedParts.push(`${preflight.outsideTimeRange} outside time range`);
@@ -406,7 +416,7 @@ export class BulkRunConfigModal extends Modal {
         excludedParts.push(`${preflight.optOut} opted out`);
       }
       pills.push({
-        text: `${totalExcluded} excluded`,
+        text: `${otherExcludedCount} excluded`,
         cls: "decisions-preflight-pill is-muted",
         title: excludedParts.join(" · "),
       });
@@ -426,7 +436,13 @@ export class BulkRunConfigModal extends Modal {
       const blocker = preflight.blockedByPrerequisites[0];
       const callout = funnel.createDiv({ cls: "decisions-prereq-callout" });
       const textEl = callout.createDiv({ cls: "decisions-prereq-callout-text" });
-      textEl.createEl("strong", { text: "Prerequisite required: " });
+      const leadLabel =
+        preflight.eligible === 0
+          ? "Prerequisite required: "
+          : `${blocker.blockedNoteCount} more ${
+              blocker.blockedNoteCount === 1 ? "note needs" : "notes need"
+            } backfill: `;
+      textEl.createEl("strong", { text: leadLabel });
       textEl.appendText(`${this.selectedRulesetId} filters on `);
       blocker.missingFields.forEach((field, idx) => {
         if (idx > 0) {

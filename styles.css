@@ -2550,6 +2550,12 @@
   background: color-mix(in srgb, var(--color-orange) 12%, transparent);
 }
 
+.decisions-preflight-pill.is-prereq {
+  color: var(--color-orange);
+  border-color: color-mix(in srgb, var(--color-orange) 45%, var(--background-modifier-border));
+  background: color-mix(in srgb, var(--color-orange) 12%, transparent);
+}
+
 .decisions-btn-bulk.is-backfill {
   color: var(--text-accent);
   border-color: color-mix(in srgb, var(--interactive-accent) 45%, var(--background-modifier-border));
