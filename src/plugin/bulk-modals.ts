@@ -30,6 +30,7 @@ import type {
 } from "../core/types";
 import type {
   BulkDryRunResult,
+  BulkRetryEvent,
   DecisionsRunner,
   DryRunFileItem,
 } from "./runner";
@@ -623,12 +624,80 @@ export class BulkRunConfigModal extends Modal {
   }
 }
 
+function formatRetryReasonLabel(reason: BulkRetryEvent["reason"]): string {
+  switch (reason) {
+    case "rate_limit":
+      return "Rate limited";
+    case "network":
+      return "Network error";
+    default:
+      return "Temporary API error";
+  }
+}
+
+class RetryCountdownController {
+  private readonly el: HTMLElement;
+  private timer: number | null = null;
+  private deadlineMs = 0;
+  private event: BulkRetryEvent | null = null;
+
+  constructor(el: HTMLElement) {
+    this.el = el;
+  }
+
+  start(event: BulkRetryEvent): void {
+    this.stop();
+    this.event = event;
+    this.deadlineMs = Date.now() + Math.max(0, event.delayMs);
+    this.render();
+    this.timer = window.setInterval(() => {
+      if (!this.event) {
+        this.stop();
+        return;
+      }
+      const remaining = this.deadlineMs - Date.now();
+      if (remaining <= 0) {
+        this.stop();
+        this.el.setText(
+          `${formatRetryReasonLabel(event.reason)} — retrying now (attempt ${event.attempt}/${event.maxAttempts})…`
+        );
+        return;
+      }
+      this.render();
+    }, 1000);
+  }
+
+  private render(): void {
+    if (!this.event) {
+      return;
+    }
+    const seconds = Math.max(1, Math.ceil((this.deadlineMs - Date.now()) / 1000));
+    this.el.setText(
+      `${formatRetryReasonLabel(this.event.reason)} — retrying in ${seconds}s (attempt ${this.event.attempt}/${this.event.maxAttempts})…`
+    );
+  }
+
+  clear(): void {
+    this.stop();
+    this.el.setText("");
+  }
+
+  stop(): void {
+    if (this.timer !== null) {
+      window.clearInterval(this.timer);
+      this.timer = null;
+    }
+    this.event = null;
+  }
+}
+
 export class BulkDryRunProgressModal extends Modal {
   private readonly runner: DecisionsRunner;
   private readonly config: DecisionsConfig;
   private readonly options: BulkRunOptions;
   private readonly onComplete: (result: BulkDryRunResult) => void;
   private readonly abortController = new AbortController();
+  private retryCountdown: RetryCountdownController | null = null;
   private finished = false;
 
   constructor(
@@ -663,14 +732,28 @@ export class BulkDryRunProgressModal extends Modal {
       cls: "decisions-preview-meta",
       text: "",
     });
+    const retryEl = contentEl.createDiv({
+      cls: "decisions-retry-status",
+      text: "",
+    });
+    this.retryCountdown = new RetryCountdownController(retryEl);
 
     const footer = contentEl.createDiv({ cls: "decisions-preview-footer" });
     const cancelBtn = footer.createEl("button", { text: "Stop & preview so far" });
     cancelBtn.addEventListener("click", () => {
       cancelBtn.disabled = true;
       cancelBtn.setText("Stopping…");
+      this.retryCountdown?.clear();
       this.abortController.abort();
     });
+
+    this.abortController.signal.addEventListener(
+      "abort",
+      () => {
+        this.retryCountdown?.clear();
+      },
+      { once: true }
+    );
 
     void this.runner
       .runBulkDryRun({
@@ -685,7 +768,11 @@ export class BulkDryRunProgressModal extends Modal {
         timeRange: this.options.timeRange,
         config: this.config,
         signal: this.abortController.signal,
+        onRetry: (event) => {
+          this.retryCountdown?.start(event);
+        },
         onProgress: (p) => {
+          this.retryCountdown?.clear();
           const capLabel = p.cap !== null ? ` / ${p.cap}` : "";
           statusEl.setText(
             `Checked ${p.evaluated}${capLabel} notes · Scanned ${p.scanned} of ${p.totalCandidates}`
@@ -701,11 +788,13 @@ export class BulkDryRunProgressModal extends Modal {
         },
       })
       .then((result) => {
+        this.retryCountdown?.clear();
         this.finished = true;
         this.close();
         this.onComplete(result);
       })
       .catch((err) => {
+        this.retryCountdown?.clear();
         this.finished = true;
         const message = err instanceof Error ? err.message : String(err);
         new Notice(`Decisions dry run failed: ${message}`);
@@ -714,6 +803,8 @@ export class BulkDryRunProgressModal extends Modal {
   }
 
   onClose(): void {
+    this.retryCountdown?.clear();
+    this.retryCountdown = null;
     if (!this.finished) {
       this.abortController.abort();
     }
@@ -736,6 +827,7 @@ export class BulkApplyProgressModal extends Modal {
   private readonly params: BulkApplyProgressParams;
   private readonly onComplete: () => void;
   private readonly abortController = new AbortController();
+  private retryCountdown: RetryCountdownController | null = null;
   private finished = false;
 
   constructor(
@@ -770,14 +862,28 @@ export class BulkApplyProgressModal extends Modal {
       cls: "decisions-preview-meta",
       text: "",
     });
+    const retryEl = contentEl.createDiv({
+      cls: "decisions-retry-status",
+      text: "",
+    });
+    this.retryCountdown = new RetryCountdownController(retryEl);
 
     const footer = contentEl.createDiv({ cls: "decisions-preview-footer" });
     const stopBtn = footer.createEl("button", { text: "Stop" });
     stopBtn.addEventListener("click", () => {
       stopBtn.disabled = true;
       stopBtn.setText("Stopping…");
+      this.retryCountdown?.clear();
       this.abortController.abort();
     });
+
+    this.abortController.signal.addEventListener(
+      "abort",
+      () => {
+        this.retryCountdown?.clear();
+      },
+      { once: true }
+    );
 
     void this.run(statusEl, fill, currentEl);
   }
@@ -797,6 +903,7 @@ export class BulkApplyProgressModal extends Modal {
     let totalStale = 0;
     let totalErrors = 0;
     let cancelled = false;
+    let stoppedReasonMessage: string | undefined;
 
     try {
       if (sampleItems.length > 0) {
@@ -833,7 +940,11 @@ export class BulkApplyProgressModal extends Modal {
           excludePaths: this.params.excludePaths,
           thresholdOverrides: this.params.thresholdOverrides,
           fieldThresholdOverrides: this.params.fieldThresholdOverrides,
+          onRetry: (event) => {
+            this.retryCountdown?.start(event);
+          },
           onProgress: (p) => {
+            this.retryCountdown?.clear();
             const doneTotal = totalApplied + p.applied;
             const denom =
               totalExpected > 0
@@ -859,6 +970,7 @@ export class BulkApplyProgressModal extends Modal {
         totalApplied += runSummary.applied;
         totalErrors += runSummary.errors.length;
         cancelled = runSummary.cancelled;
+        stoppedReasonMessage = runSummary.stoppedReason?.message;
       }
 
       const parts = [`Applied ${totalApplied} note(s)`];
@@ -868,14 +980,19 @@ export class BulkApplyProgressModal extends Modal {
       if (totalErrors > 0) {
         parts.push(`${totalErrors} error(s)`);
       }
-      if (cancelled) {
-        parts.push("stopped early");
+      if (stoppedReasonMessage) {
+        new Notice(`Decisions: ${parts.join(", ")}. ${stoppedReasonMessage}`, 10_000);
+      } else {
+        if (cancelled) {
+          parts.push("stopped early");
+        }
+        new Notice(`Decisions: ${parts.join(", ")}.`, 7000);
       }
-      new Notice(`Decisions: ${parts.join(", ")}.`, 7000);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       new Notice(`Decisions bulk apply failed: ${message}`);
     } finally {
+      this.retryCountdown?.clear();
       this.finished = true;
       this.close();
       this.onComplete();
@@ -883,6 +1000,8 @@ export class BulkApplyProgressModal extends Modal {
   }
 
   onClose(): void {
+    this.retryCountdown?.clear();
+    this.retryCountdown = null;
     if (!this.finished) {
       this.abortController.abort();
     }
@@ -1234,9 +1353,11 @@ export class BulkReviewModal extends Modal {
     // Header + layperson help toggle
     const titleRow = contentEl.createDiv({ cls: "decisions-modal-title-row" });
     titleRow.createEl("h2", {
-      text: this.result.cancelled
-        ? "Dry-run preview (cancelled partial)"
-        : "Dry-run preview",
+      text: this.result.stoppedReason
+        ? "Dry-run preview (stopped early)"
+        : this.result.cancelled
+          ? "Dry-run preview (cancelled partial)"
+          : "Dry-run preview",
     });
     const infoBtn = titleRow.createEl("button", {
       cls: "decisions-info-btn",
@@ -1345,6 +1466,13 @@ export class BulkReviewModal extends Modal {
       contentEl.createDiv({
         cls: "decisions-preview-meta",
         text: `${this.result.remainingAfterCap} more matching notes weren't included in this sample — use "Apply dry run + remaining" below to classify them with your current settings.`,
+      });
+    }
+
+    if (this.result.stoppedReason) {
+      contentEl.createDiv({
+        cls: "decisions-warning-box",
+        text: `${this.result.stoppedReason.message} ${evaluatedCount} already-evaluated note(s) are preserved below and can still be reviewed or applied without extra API calls.`,
       });
     }
 

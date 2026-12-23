@@ -102,8 +102,10 @@ export abstract class FuzzySuggestModal<T> extends Modal {
   abstract onChooseItem(item: T, evt: MouseEvent | KeyboardEvent): void;
 }
 
-export async function requestUrl(_params: unknown): Promise<{ status: number; text: string }> {
-  return { status: 200, text: "{}" };
+export async function requestUrl(
+  _params: unknown
+): Promise<{ status: number; text: string; headers: Record<string, string> }> {
+  return { status: 200, text: "{}", headers: {} };
 }
 
 export function setIcon(_el: unknown, _iconId: string): void {}

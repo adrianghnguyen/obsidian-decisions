@@ -1,6 +1,11 @@
 import { Notice, Plugin, TFile, type App } from "obsidian";
+import {
+  DecisionsAbortError,
+  isFatalDecisionsError,
+} from "./core/decisions-client";
 import { applyDefaultTriageModes } from "./core/diff";
 import { buildLiveAgentGuide } from "./plugin/agent-skill";
+import { AutoRunQueue } from "./plugin/auto-run-queue";
 import {
   BulkApplyProgressModal,
   BulkDryRunProgressModal,
@@ -36,10 +41,26 @@ export default class DecisionsPlugin extends Plugin {
   private activeJobText: string | null = null;
   private configReloadTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly modifyTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private autoRunQueue: AutoRunQueue<TFile> | null = null;
 
   async onload(): Promise<void> {
     await this.loadSettings();
     this.runner = new DecisionsRunner(this.app, () => this.settings);
+    this.autoRunQueue = new AutoRunQueue<TFile>({
+      process: (file, signal) => this.runAutoClassify(file, signal),
+      isFatalError: isFatalDecisionsError,
+      onFatalError: (err, droppedCount) => {
+        const detail = err instanceof Error ? err.message : String(err);
+        const suffix =
+          droppedCount > 0 ? ` Cleared ${droppedCount} queued note(s).` : "";
+        new Notice(`Decisions auto-run paused: ${detail}.${suffix}`, 10_000);
+      },
+      onError: (file, err) => {
+        if (this.settings.debugMode) {
+          console.warn(`[obsidian-decisions] auto-run failed for ${file.path}:`, err);
+        }
+      },
+    });
 
     this.addSettingTab(new DecisionsSettingTab(this.app, this));
     this.statusBarEl = this.addStatusBarItem();
@@ -166,6 +187,8 @@ export default class DecisionsPlugin extends Plugin {
       clearTimeout(timer);
     }
     this.modifyTimers.clear();
+    this.autoRunQueue?.dispose();
+    this.autoRunQueue = null;
   }
 
   async loadSettings(): Promise<void> {
@@ -492,7 +515,15 @@ export default class DecisionsPlugin extends Plugin {
   ): Promise<void> {
     this.setJobStatus(`evaluating ${file.basename}...`);
     try {
-      const result = await this.runner.evaluateFile(file, options);
+      const result = await this.runner.evaluateFile(file, {
+        ...options,
+        onRetry: (info) => {
+          const seconds = Math.max(1, Math.ceil(info.delayMs / 1000));
+          this.setJobStatus(
+            `retrying ${file.basename} in ${seconds}s (${info.attempt}/${info.maxAttempts})…`
+          );
+        },
+      });
       this.setJobStatus(null);
       const isAlreadyShowingProposals =
         options?.existingMode === "review_overwrites" ||
@@ -552,7 +583,15 @@ export default class DecisionsPlugin extends Plugin {
   ): Promise<void> {
     this.setJobStatus(`classifying ${file.basename}...`);
     try {
-      const result = await this.runner.evaluateFile(file, options);
+      const result = await this.runner.evaluateFile(file, {
+        ...options,
+        onRetry: (info) => {
+          const seconds = Math.max(1, Math.ceil(info.delayMs / 1000));
+          this.setJobStatus(
+            `retrying ${file.basename} in ${seconds}s (${info.attempt}/${info.maxAttempts})…`
+          );
+        },
+      });
       if (result.skippedReason === "no_match") {
         new Notice("No ruleset matched this note.");
       } else if (result.skippedReason === "decisions_skip") {
@@ -640,17 +679,20 @@ export default class DecisionsPlugin extends Plugin {
     const delayMs = Math.max(5, this.settings.cooldownSeconds) * 1000;
     const timer = setTimeout(() => {
       this.modifyTimers.delete(file.path);
-      void this.runAutoClassify(file);
+      this.autoRunQueue?.enqueue(file.path, file);
     }, delayMs);
     this.modifyTimers.set(file.path, timer);
   }
 
-  private async runAutoClassify(file: TFile): Promise<void> {
-    if (!getDeviceAutoRunEnabled()) {
+  private async runAutoClassify(file: TFile, signal: AbortSignal): Promise<void> {
+    if (!getDeviceAutoRunEnabled() || signal.aborted) {
       return;
     }
     try {
-      const result = await this.runner.evaluateFile(file);
+      const result = await this.runner.evaluateFile(file, { signal });
+      if (signal.aborted) {
+        return;
+      }
       if (result.plans.length > 0) {
         await this.runner.applyPlans(file, applyDefaultTriageModes(result.plans));
         this.updateStatusBar();
@@ -661,9 +703,10 @@ export default class DecisionsPlugin extends Plugin {
         }
       }
     } catch (err) {
-      if (this.settings.debugMode) {
-        console.warn(`[obsidian-decisions] auto-run failed for ${file.path}:`, err);
+      if (err instanceof DecisionsAbortError || signal.aborted) {
+        return;
       }
+      throw err;
     }
   }
 }

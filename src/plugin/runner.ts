@@ -1,5 +1,12 @@
 import { TFile, type App } from "obsidian";
-import { DecisionsClient } from "../core/decisions-client";
+import {
+  DecisionsAbortError,
+  DecisionsApiError,
+  DecisionsClient,
+  DEFAULT_MAX_SERVER_RETRY_AFTER_MS,
+  type DecisionsRetryInfo,
+  type DecisionsRetryOptions,
+} from "../core/decisions-client";
 import {
   applyDefaultTriageModes,
   applyThresholdOverride,
@@ -65,6 +72,22 @@ export interface FileEvaluationResult {
   skippedReason?: "no_match" | "decisions_skip" | "filtered_out" | "up_to_date";
 }
 
+export type BulkStoppedReasonKind =
+  | "auth"
+  | "quota_exhausted"
+  | "rate_limit"
+  | "transient"
+  | "network";
+
+export interface BulkStoppedReason {
+  kind: BulkStoppedReasonKind;
+  message: string;
+}
+
+export interface BulkRetryEvent extends DecisionsRetryInfo {
+  path: string;
+}
+
 export interface CatchUpSummary {
   totalMatched: number;
   processed: number;
@@ -72,6 +95,8 @@ export interface CatchUpSummary {
   skippedCooldown: number;
   skippedOptOut: number;
   skippedFiltered: number;
+  cancelled?: boolean;
+  stoppedReason?: BulkStoppedReason;
   errors: Array<{ path: string; message: string }>;
 }
 
@@ -111,6 +136,7 @@ export interface BulkDryRunResult {
   skippedOptOut: number;
   skippedFiltered: number;
   cancelled: boolean;
+  stoppedReason?: BulkStoppedReason;
   errors: Array<{ path: string; message: string }>;
 }
 
@@ -168,18 +194,99 @@ export interface BulkApplyRunSummary {
   skippedFiltered: number;
   skippedExcluded: number;
   cancelled: boolean;
+  stoppedReason?: BulkStoppedReason;
   errors: Array<{ path: string; message: string }>;
+}
+
+const MAX_CONSECUTIVE_TRANSIENT_FAILURES = 2;
+
+function buildStoppedReasonForTransient(err: DecisionsApiError): BulkStoppedReason {
+  const isLongRetryAfter =
+    err.retryAfterMs !== undefined && err.retryAfterMs > DEFAULT_MAX_SERVER_RETRY_AFTER_MS;
+
+  if (err.kind === "rate_limit") {
+    const suffix = isLongRetryAfter
+      ? ` The server asked to wait ${Math.ceil((err.retryAfterMs ?? 0) / 1000)}s.`
+      : "";
+    return {
+      kind: "rate_limit",
+      message: `Stopped: Gemini API rate limit persisted after retries.${suffix}`,
+    };
+  }
+
+  if (err.kind === "network") {
+    return {
+      kind: "network",
+      message: `Stopped: network failures persisted after retries (${err.rawMessage}).`,
+    };
+  }
+
+  return {
+    kind: "transient",
+    message: `Stopped: temporary Gemini API errors persisted after retries (${err.rawMessage}).`,
+  };
+}
+
+function classifyBulkStopError(
+  err: unknown,
+  consecutiveTransientFailures: number
+): { stoppedReason?: BulkStoppedReason; nextConsecutiveTransientFailures: number } {
+  if (!(err instanceof DecisionsApiError)) {
+    return { nextConsecutiveTransientFailures: consecutiveTransientFailures };
+  }
+
+  if (err.kind === "auth") {
+    return {
+      stoppedReason: {
+        kind: "auth",
+        message:
+          "Stopped: Gemini API key was rejected (401/403). Check your key in Settings → Decisions.",
+      },
+      nextConsecutiveTransientFailures: consecutiveTransientFailures,
+    };
+  }
+
+  if (err.kind === "quota_exhausted") {
+    return {
+      stoppedReason: {
+        kind: "quota_exhausted",
+        message: `Stopped: Gemini API daily quota or spend cap reached (${err.rawMessage}).`,
+      },
+      nextConsecutiveTransientFailures: consecutiveTransientFailures,
+    };
+  }
+
+  if (err.kind === "rate_limit" || err.kind === "transient" || err.kind === "network") {
+    const nextCount = consecutiveTransientFailures + 1;
+    const isLongRetryAfter =
+      err.retryAfterMs !== undefined && err.retryAfterMs > DEFAULT_MAX_SERVER_RETRY_AFTER_MS;
+    if (isLongRetryAfter || nextCount >= MAX_CONSECUTIVE_TRANSIENT_FAILURES) {
+      return {
+        stoppedReason: buildStoppedReasonForTransient(err),
+        nextConsecutiveTransientFailures: nextCount,
+      };
+    }
+    return { nextConsecutiveTransientFailures: nextCount };
+  }
+
+  return { nextConsecutiveTransientFailures: consecutiveTransientFailures };
 }
 
 export class DecisionsRunner {
   private readonly app: App;
   private readonly getSettings: () => DecisionsPluginSettings;
   private readonly transport = createObsidianTransport();
+  private readonly retryOptions?: DecisionsRetryOptions;
   private readonly configRuleHashes = new WeakMap<DecisionsConfig, Map<string, string>>();
 
-  constructor(app: App, getSettings: () => DecisionsPluginSettings) {
+  constructor(
+    app: App,
+    getSettings: () => DecisionsPluginSettings,
+    options?: { retry?: DecisionsRetryOptions }
+  ) {
     this.app = app;
     this.getSettings = getSettings;
+    this.retryOptions = options?.retry;
   }
 
   getCachedRuleHashes(config: DecisionsConfig): Map<string, string> | undefined {
@@ -246,6 +353,8 @@ export class DecisionsRunner {
       existingMode?: ExistingValueMode;
       rulesetId?: string;
       config?: DecisionsConfig;
+      signal?: AbortSignal;
+      onRetry?: (info: DecisionsRetryInfo) => void;
     }
   ): Promise<FileEvaluationResult> {
     const existingMode: ExistingValueMode = options?.existingMode ?? "respect_rules";
@@ -399,6 +508,7 @@ export class DecisionsRunner {
       apiKey,
       model,
       transport: this.transport,
+      retry: this.retryOptions,
     });
 
     const plans: EvaluationPlan[] = [];
@@ -419,7 +529,10 @@ export class DecisionsRunner {
         "skip_flags";
 
       this.log(`Evaluating ${rulesetId} on ${file.path} with model ${model}`);
-      const response = await client.evaluate(bodyOnly, questions, model);
+      const response = await client.evaluate(bodyOnly, questions, model, {
+        signal: options?.signal,
+        onRetry: options?.onRetry,
+      });
 
       const plan = evaluateRulesetResponse({
         rulesetId,
@@ -458,7 +571,9 @@ export class DecisionsRunner {
 
   async runIncrementalCatchUp(options?: {
     force?: boolean;
+    signal?: AbortSignal;
     onProgress?: (done: number, total: number, file: TFile) => void;
+    onRetry?: (event: BulkRetryEvent) => void;
   }): Promise<CatchUpSummary> {
     const loaded = await this.loadConfig();
     if (!loaded.config) {
@@ -480,10 +595,17 @@ export class DecisionsRunner {
       skippedCooldown: 0,
       skippedOptOut: 0,
       skippedFiltered: 0,
+      cancelled: false,
       errors: [],
     };
+    let consecutiveTransientFailures = 0;
 
     for (let i = 0; i < matchedFiles.length; i += 1) {
+      if (options?.signal?.aborted) {
+        summary.cancelled = true;
+        break;
+      }
+
       const file = matchedFiles[i];
       options?.onProgress?.(i + 1, matchedFiles.length, file);
 
@@ -496,6 +618,10 @@ export class DecisionsRunner {
         const result = await this.evaluateFile(file, {
           force: options?.force,
           config,
+          signal: options?.signal,
+          onRetry: options?.onRetry
+            ? (info) => options.onRetry?.({ ...info, path: file.path })
+            : undefined,
         });
         if (result.skippedReason === "decisions_skip") {
           summary.skippedOptOut += 1;
@@ -509,11 +635,22 @@ export class DecisionsRunner {
           summary.skippedUpToDate += 1;
           continue;
         }
+        consecutiveTransientFailures = 0;
         await this.applyPlans(file, applyDefaultTriageModes(result.plans));
         summary.processed += 1;
       } catch (err) {
+        if (err instanceof DecisionsAbortError || options?.signal?.aborted) {
+          summary.cancelled = true;
+          break;
+        }
         const message = err instanceof Error ? err.message : String(err);
         summary.errors.push({ path: file.path, message });
+        const stopCheck = classifyBulkStopError(err, consecutiveTransientFailures);
+        consecutiveTransientFailures = stopCheck.nextConsecutiveTransientFailures;
+        if (stopCheck.stoppedReason) {
+          summary.stoppedReason = stopCheck.stoppedReason;
+          break;
+        }
       }
     }
 
@@ -735,6 +872,7 @@ export class DecisionsRunner {
     config?: DecisionsConfig;
     signal?: AbortSignal;
     onProgress?: (progress: BulkDryRunProgress) => void;
+    onRetry?: (event: BulkRetryEvent) => void;
   }): Promise<BulkDryRunResult> {
     const existingMode: ExistingValueMode = options?.existingMode ?? "respect_rules";
     const fieldsSet = resolveFieldsFilterSet(options?.onlyField, options?.fieldsFilter);
@@ -819,6 +957,7 @@ export class DecisionsRunner {
       cancelled: false,
       errors: [],
     };
+    let consecutiveTransientFailures = 0;
 
     for (let i = 0; i < matchedFiles.length; i += 1) {
       if (options?.signal?.aborted) {
@@ -929,12 +1068,18 @@ export class DecisionsRunner {
           existingMode,
           rulesetId: options?.rulesetId,
           config,
+          signal: options?.signal,
+          onRetry: options?.onRetry
+            ? (info) => options.onRetry?.({ ...info, path: file.path })
+            : undefined,
         });
 
         if (evalResult.plans.length === 0) {
           result.skippedUpToDate += 1;
           continue;
         }
+
+        consecutiveTransientFailures = 0;
 
         let fieldUpdateCount = 0;
         let tagAddCount = 0;
@@ -990,8 +1135,18 @@ export class DecisionsRunner {
           hasChanges,
         });
       } catch (err) {
+        if (err instanceof DecisionsAbortError || options?.signal?.aborted) {
+          result.cancelled = true;
+          break;
+        }
         const message = err instanceof Error ? err.message : String(err);
         result.errors.push({ path: file.path, message });
+        const stopCheck = classifyBulkStopError(err, consecutiveTransientFailures);
+        consecutiveTransientFailures = stopCheck.nextConsecutiveTransientFailures;
+        if (stopCheck.stoppedReason) {
+          result.stoppedReason = stopCheck.stoppedReason;
+          break;
+        }
       }
     }
 
@@ -1047,6 +1202,7 @@ export class DecisionsRunner {
     config?: DecisionsConfig;
     signal?: AbortSignal;
     onProgress?: (progress: BulkApplyRunProgress) => void;
+    onRetry?: (event: BulkRetryEvent) => void;
     excludePaths?: ReadonlySet<string>;
     thresholdOverrides?: ReadonlyMap<string, number>;
     fieldThresholdOverrides?: ReadonlyMap<string, number>;
@@ -1122,6 +1278,7 @@ export class DecisionsRunner {
       cancelled: false,
       errors: [],
     };
+    let consecutiveTransientFailures = 0;
 
     const hasThresholdOverrides =
       (options?.thresholdOverrides !== undefined &&
@@ -1255,12 +1412,18 @@ export class DecisionsRunner {
           existingMode: effectiveExistingMode,
           rulesetId: options?.rulesetId,
           config,
+          signal: options?.signal,
+          onRetry: options?.onRetry
+            ? (info) => options.onRetry?.({ ...info, path: file.path })
+            : undefined,
         });
 
         if (evalResult.plans.length === 0) {
           summary.skippedUpToDate += 1;
           continue;
         }
+
+        consecutiveTransientFailures = 0;
 
         let plans = hasThresholdOverrides
           ? applyThresholdOverride(
@@ -1278,8 +1441,18 @@ export class DecisionsRunner {
         await this.applyPlans(file, plans);
         summary.applied += 1;
       } catch (err) {
+        if (err instanceof DecisionsAbortError || options?.signal?.aborted) {
+          summary.cancelled = true;
+          break;
+        }
         const message = err instanceof Error ? err.message : String(err);
         summary.errors.push({ path: file.path, message });
+        const stopCheck = classifyBulkStopError(err, consecutiveTransientFailures);
+        consecutiveTransientFailures = stopCheck.nextConsecutiveTransientFailures;
+        if (stopCheck.stoppedReason) {
+          summary.stoppedReason = stopCheck.stoppedReason;
+          break;
+        }
       }
     }
 
