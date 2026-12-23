@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## 0.11.0
+
+Stable release promoting `0.11.0-beta.1`: pending-aware bulk preflight UI, opt-in missing-field targeting, and non-redundant Ruleset Popover pending badges.
+
+- **Pending-aware preflight (`src/plugin/runner.ts`):** Extended `getRulesetPreflight` (frontmatter-only, zero disk reads) to partition eligible notes into `unseen`, `ruleChanged`, `missingFields`, `upToDate`, and `pending`, populate `sampleItems` from pending notes only with per-note reason tags, and report `hasBodyHashTracking`.
+- **Opt-in missing-field targeting:** Added `includeMissingFields` to `BulkRunOptions`, `evaluateFile`, `runBulkDryRun`, and `runBulkApply` so already-stamped notes with blank target fields can be re-checked without forcing all notes.
+- **Bulk Classify modal preflight (`src/plugin/bulk-modals.ts`):** Compact headline (`N notes to classify` / `All N matching notes are up to date`), muted `up to date · matching` summary, non-zero reason pills (including `N file(s) since rule change`), expandable sample list with ellipsis-truncated paths and right-aligned reason pills, live-updating **Include notes with missing fields** toggle, and pending-driven CTA (`Check for edited notes` when 0 pending and body-hash tracking is enabled).
+- **Ruleset Popover (`src/plugin/ruleset-popover.ts`):** Replaced total matching badge with `N pending` / `Up to date` (with `N pending of M matching notes` tooltip) and removed the redundant count from the `Bulk classify` button.
+
 ## 0.11.0-beta.1
 
 Updated bulk preflight UI and Ruleset Popover to focus on pending work instead of total folder matches, and added an opt-in toggle to re-check stamped notes with missing target fields.
