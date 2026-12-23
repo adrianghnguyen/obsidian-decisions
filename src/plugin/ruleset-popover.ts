@@ -1,5 +1,6 @@
 import { Modal, type App, type TFile } from "obsidian";
 import type { DecisionsConfig } from "../core/types";
+import { renderDescriptionHint } from "./description-tooltip";
 import type { ActiveRulesetState, ActiveRulesetStatus } from "./runner";
 
 export interface RulesetPanelActions {
@@ -154,6 +155,7 @@ export function renderRulesetPanel(
         cls: "decisions-ruleset-version",
         text: `v${status.version}`,
       });
+      renderDescriptionHint(nameGroup, status.description);
 
       const rightGroup = topRow.createDiv({ cls: "decisions-ruleset-badges" });
       const tooltip = stateDotTooltip(status.activeState, status.activeDetail);
@@ -207,6 +209,14 @@ export function renderRulesetPanel(
         }`,
         text: detailText,
       });
+
+      if (status.description) {
+        card.createDiv({
+          cls: "decisions-ruleset-desc",
+          text: status.description,
+          attr: { title: status.description },
+        });
+      }
 
       // Action buttons
       const rowActions = card.createDiv({ cls: "decisions-ruleset-actions" });

@@ -183,4 +183,39 @@ describe("state helpers", () => {
     expect(isNoteSkipped({})).toBe(false);
     expect(isNoteSkipped(undefined)).toBe(false);
   });
+
+  it("excludes free-text description from hashRuleset so doc edits do not invalidate stamps", async () => {
+    const base = {
+      glob: "Daily/*.md",
+      version: 1,
+      fields: {
+        meditation: {
+          type: "noul" as const,
+          instructions: "Did the author meditate?",
+        },
+      },
+      tag_rules: {
+        candidates: {
+          idea: "Contains an idea.",
+        },
+      },
+    };
+    const withDesc = {
+      ...base,
+      description: "Overall daily journal classifier.",
+      fields: {
+        meditation: {
+          ...base.fields.meditation,
+          description: "Tracks mindfulness habit.",
+        },
+      },
+      tag_rules: {
+        ...base.tag_rules,
+        description: "Auto-tag key themes.",
+      },
+    };
+    const hashA = await hashRuleset(base, "gemini-decision-1");
+    const hashB = await hashRuleset(withDesc, "gemini-decision-1");
+    expect(hashB).toBe(hashA);
+  });
 });

@@ -796,6 +796,7 @@ export interface BulkFieldOverview {
   key: string;
   rulesetId: string;
   field: string;
+  description?: string;
   isFlagAbove: boolean;
   hasCustomThreshold: boolean;
   eligibleCount: number;
@@ -866,6 +867,7 @@ export function summarizeBulkFieldOverviews(
     key: string;
     rulesetId: string;
     field: string;
+    description?: string;
     isFlagAbove: boolean;
     hasCustomThreshold: boolean;
     eligibleCount: number;
@@ -895,6 +897,7 @@ export function summarizeBulkFieldOverviews(
         key,
         rulesetId,
         field: ev.field,
+        ...(ev.description ? { description: ev.description } : {}),
         isFlagAbove: ev.isFlagAbove === true,
         hasCustomThreshold: ev.hasCustomThreshold === true,
         eligibleCount: 0,
@@ -912,6 +915,7 @@ export function summarizeBulkFieldOverviews(
       };
       map.set(key, entry);
     } else {
+      if (!entry.description && ev.description) entry.description = ev.description;
       if (ev.isFlagAbove) entry.isFlagAbove = true;
       if (ev.hasCustomThreshold) entry.hasCustomThreshold = true;
     }
@@ -1011,6 +1015,7 @@ export function summarizeBulkFieldOverviews(
       key: entry.key,
       rulesetId: entry.rulesetId,
       field: entry.field,
+      ...(entry.description ? { description: entry.description } : {}),
       isFlagAbove: entry.isFlagAbove,
       hasCustomThreshold: entry.hasCustomThreshold,
       eligibleCount: entry.eligibleCount,
