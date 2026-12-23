@@ -278,6 +278,20 @@ describe("DecisionsRunner filters", () => {
         { path: "Notes/keep-1.md", reason: "new" },
         { path: "Notes/keep-2.md", reason: "new" },
       ],
+      blockedByPrerequisites: [],
+      prerequisiteStageOrder: [],
+      exclusionReasons: [
+        {
+          kind: "value_mismatch",
+          label: "file-created before 2026-01-01",
+          noteCount: 1,
+        },
+        {
+          kind: "excluded_path",
+          label: 'exclude glob "Notes/Books/**"',
+          noteCount: 1,
+        },
+      ],
     });
     expect(cachedRead).not.toHaveBeenCalled();
   });
@@ -545,6 +559,9 @@ describe("DecisionsRunner filters", () => {
         { path: "Daily/2026-05-10.md", reason: "new" },
         { path: "Daily/2026-05-20.md", reason: "new" },
       ],
+      blockedByPrerequisites: [],
+      prerequisiteStageOrder: [],
+      exclusionReasons: [],
     });
 
     const bulk = await runner.runBulkDryRun({
@@ -618,6 +635,9 @@ describe("DecisionsRunner filters", () => {
         { path: "Books/new.md", reason: "new" },
         { path: "Books/old-rule.md", reason: "rule_changed" },
       ],
+      blockedByPrerequisites: [],
+      prerequisiteStageOrder: [],
+      exclusionReasons: [],
     });
 
     // Exclude rule_changed, include missing_fields
@@ -710,5 +730,187 @@ describe("DecisionsRunner filters", () => {
     expect(applyMissing.applied).toBe(2);
     expect(applyMissing.skippedUpToDate).toBe(1); // completeNote
     expect(applyMissing.skippedRuleChanged).toBe(1); // ruleChangedNote
+  });
+
+  it("reports prerequisite blockers and exclusion reasons in preflight and active statuses", () => {
+    const unaudited1 = makeFile("Notes/unaudited-1.md");
+    const unaudited2 = makeFile("Notes/unaudited-2.md");
+    const sensitiveNote = makeFile("Notes/sensitive.md");
+    const readyNote = makeFile("Notes/ready.md");
+
+    const { runner } = makeHarness([
+      { file: unaudited1, frontmatter: {} },
+      { file: unaudited2, frontmatter: {} },
+      {
+        file: sensitiveNote,
+        frontmatter: {
+          work_sensitive: true,
+          people_sensitive: false,
+          not_public_safe: false,
+          public_exposure_risk: 0,
+        },
+      },
+      {
+        file: readyNote,
+        frontmatter: {
+          work_sensitive: false,
+          people_sensitive: false,
+          not_public_safe: false,
+          public_exposure_risk: 0,
+        },
+      },
+    ]);
+
+    const config: DecisionsConfig = {
+      rulesets: {
+        "notes-sensitivity-audit": {
+          glob: "Notes/**/*.md",
+          version: 1,
+          fields: {
+            work_sensitive: { type: "noul", instructions: "Work sensitive?" },
+            people_sensitive: { type: "noul", instructions: "People sensitive?" },
+            not_public_safe: { type: "noul", instructions: "Not public safe?" },
+            public_exposure_risk: {
+              type: "score",
+              instructions: "Risk?",
+              criteria: ["0", "1", "2"],
+            },
+          },
+        },
+        "notes-publish-gate": {
+          glob: "Notes/**/*.md",
+          version: 1,
+          where: {
+            work_sensitive: { eq: false },
+            people_sensitive: { eq: false },
+            not_public_safe: { eq: false },
+            public_exposure_risk: { lte: 0 },
+          },
+          fields: {
+            publish_ready: { type: "noul", instructions: "Publish ready?" },
+          },
+        },
+      },
+    };
+
+    const preflight = runner.getRulesetPreflight(config, "notes-publish-gate");
+    expect(preflight.totalGlobMatched).toBe(4);
+    expect(preflight.eligible).toBe(1);
+    expect(preflight.filteredOut).toBe(3);
+    expect(preflight.prerequisiteStageOrder).toEqual([
+      "notes-sensitivity-audit",
+      "notes-publish-gate",
+    ]);
+    expect(preflight.blockedByPrerequisites).toHaveLength(1);
+    expect(preflight.blockedByPrerequisites[0]).toMatchObject({
+      rulesetId: "notes-sensitivity-audit",
+      blockedNoteCount: 2,
+      upstreamPendingCount: 4,
+    });
+    expect(preflight.exclusionReasons).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "missing_prerequisite",
+          producerRulesetId: "notes-sensitivity-audit",
+          noteCount: 2,
+        }),
+        expect.objectContaining({
+          kind: "value_mismatch",
+          label: "work_sensitive != false",
+          noteCount: 1,
+        }),
+      ])
+    );
+
+    const statuses = runner.getActiveFileRulesetStatuses(unaudited1, config, {
+      includeCounts: true,
+    });
+    const gateStatus = statuses.find((s) => s.rulesetId === "notes-publish-gate");
+    expect(gateStatus?.totalGlobMatched).toBe(4);
+    expect(gateStatus?.blockedByPrerequisites?.[0]?.rulesetId).toBe(
+      "notes-sensitivity-audit"
+    );
+  });
+
+  it("runs chained backfill across stages and propagates frontmatter overrides + cooldown bypass", async () => {
+    const noteA = makeFile("Notes/a.md", Date.now());
+    const noteB = makeFile("Notes/b.md", Date.now());
+    const { runner, settings } = makeHarness([
+      { file: noteA, frontmatter: {}, content: "Safe public note" },
+      { file: noteB, frontmatter: {}, content: "Private work note" },
+    ]);
+    // Enable cooldown to verify Stage 2 bypasses cooldown for Stage 1 writes
+    settings.cooldownSeconds = 300;
+
+    // Stage 1: noteA gets work_sensitive=false; noteB gets work_sensitive=true
+    // Stage 2: only noteA passes where: work_sensitive == false and gets publish_ready=true
+    mockTransport.mockImplementation(async (req: { body: string }) => {
+      const parsed = JSON.parse(req.body) as {
+        input: string;
+        questions: Record<string, unknown>;
+      };
+      if ("work_sensitive" in parsed.questions) {
+        const isWork = parsed.input.includes("Private work");
+        return {
+          status: 200,
+          text: JSON.stringify({
+            answers: {
+              work_sensitive: {
+                type: "noul",
+                noul: isWork ? 0.95 : 0.05,
+                confidence: 0.95,
+              },
+            },
+          }),
+        };
+      }
+      return {
+        status: 200,
+        text: JSON.stringify({
+          answers: {
+            publish_ready: { type: "noul", noul: 0.95, confidence: 0.95 },
+          },
+        }),
+      };
+    });
+
+    const config: DecisionsConfig = {
+      rulesets: {
+        "notes-sensitivity-audit": {
+          glob: "Notes/**/*.md",
+          version: 1,
+          fields: {
+            work_sensitive: { type: "noul", instructions: "Work sensitive?" },
+          },
+        },
+        "notes-publish-gate": {
+          glob: "Notes/**/*.md",
+          version: 1,
+          where: { work_sensitive: { eq: false } },
+          fields: {
+            publish_ready: { type: "noul", instructions: "Publish ready?" },
+          },
+        },
+      },
+    };
+
+    const result = await runner.runChainedBulkApply({
+      stageOrder: ["notes-sensitivity-audit", "notes-publish-gate"],
+      config,
+      force: true,
+    });
+
+    expect(result.cancelled).toBe(false);
+    expect(result.errors).toHaveLength(0);
+    expect(result.stages).toHaveLength(2);
+    expect(result.stages[0]).toMatchObject({
+      rulesetId: "notes-sensitivity-audit",
+      summary: expect.objectContaining({ applied: 2 }),
+    });
+    expect(result.stages[1]).toMatchObject({
+      rulesetId: "notes-publish-gate",
+      summary: expect.objectContaining({ applied: 1, skippedFiltered: 1 }),
+    });
+    expect(result.totalApplied).toBe(3);
   });
 });

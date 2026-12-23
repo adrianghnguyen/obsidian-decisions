@@ -172,36 +172,54 @@ export function renderRulesetPanel(
       ) {
         const eligible = status.eligibleCount ?? status.pendingCount ?? 0;
         const pending = status.pendingCount ?? eligible;
+        const topBlocker = status.blockedByPrerequisites?.[0];
         let badgeText: string;
         let badgeTooltip: string;
-        let isUpToDateBadge = false;
-        if (eligible === 0) {
+        let badgeExtraCls = "";
+        if (eligible === 0 && topBlocker) {
+          badgeText = "Needs backfill";
+          badgeTooltip = `${topBlocker.blockedNoteCount} ${
+            topBlocker.blockedNoteCount === 1 ? "note is" : "notes are"
+          } waiting on ${topBlocker.rulesetId} (${topBlocker.missingFields.join(", ")})`;
+          badgeExtraCls = " is-needs-backfill";
+        } else if (eligible === 0) {
           badgeText = "0 notes";
-          badgeTooltip = "No matching notes";
+          badgeTooltip =
+            status.totalGlobMatched && status.totalGlobMatched > 0
+              ? `0 eligible (${status.totalGlobMatched} matched glob, all excluded by filters)`
+              : "No matching notes";
         } else if (pending === 0) {
           badgeText = "Up to date";
           badgeTooltip = `All ${eligible} matching ${eligible === 1 ? "note is" : "notes are"} up to date`;
-          isUpToDateBadge = true;
+          badgeExtraCls = " is-uptodate";
         } else {
           badgeText = `${pending} pending`;
           badgeTooltip = `${pending} pending of ${eligible} matching ${eligible === 1 ? "note" : "notes"}`;
         }
         const countEl = rightGroup.createSpan({
-          cls: `decisions-ruleset-count${isUpToDateBadge ? " is-uptodate" : ""}`,
+          cls: `decisions-ruleset-count${badgeExtraCls}`,
           text: badgeText,
         });
         countEl.setAttr("title", badgeTooltip);
       }
 
-      // Secondary line: glob or exact skip detail
-      const detailText =
-        (status.activeState === "filtered_out" || status.activeState === "opt_out") &&
-        status.activeDetail
+      // Secondary line: prerequisite hint, exact skip detail, or glob
+      const topBlocker = status.blockedByPrerequisites?.[0];
+      const isNeedsBackfillCard =
+        (status.eligibleCount ?? 0) === 0 && Boolean(topBlocker);
+      const detailText = isNeedsBackfillCard && topBlocker
+        ? `${topBlocker.blockedNoteCount} ${
+            topBlocker.blockedNoteCount === 1 ? "note" : "notes"
+          } missing fields from ${topBlocker.rulesetId}`
+        : (status.activeState === "filtered_out" || status.activeState === "opt_out") &&
+            status.activeDetail
           ? `Skipped: ${status.activeDetail}`
           : status.glob;
       card.createDiv({
         cls: `decisions-ruleset-detail ${
-          status.activeState === "filtered_out" || status.activeState === "opt_out"
+          isNeedsBackfillCard ||
+          status.activeState === "filtered_out" ||
+          status.activeState === "opt_out"
             ? "is-filtered"
             : ""
         }`,
@@ -248,8 +266,8 @@ export function renderRulesetPanel(
       }
 
       const bulkBtn = rowActions.createEl("button", {
-        text: "Bulk classify",
-        cls: "decisions-btn-bulk",
+        text: isNeedsBackfillCard ? "Backfill…" : "Bulk classify",
+        cls: `decisions-btn-bulk${isNeedsBackfillCard ? " is-backfill" : ""}`,
       });
       bulkBtn.addEventListener("click", () => {
         closePanel();

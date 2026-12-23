@@ -21,8 +21,10 @@ import {
   evaluateRulesetResponse,
   resolveFieldsFilterSet,
 } from "../core/evaluator";
+import { resolveRulesetDependencies } from "../core/dependencies";
 import {
   evaluateRulesetEligibility,
+  evaluateRulesetEligibilityDetailed,
   isValuePresent,
   matchesBulkTimeRange,
   resolveNoteDateUtc,
@@ -168,6 +170,28 @@ export interface RulesetPreflightOptions {
   force?: boolean;
   onlyField?: string;
   fieldsFilter?: string[];
+  /** Internal recursion guard when resolving upstream pending counts. */
+  skipUpstreamLookup?: boolean;
+}
+
+export interface PrerequisiteBlockerSummary {
+  rulesetId: string;
+  blockedNoteCount: number;
+  missingFields: string[];
+  upstreamPendingCount: number;
+}
+
+export interface ExclusionReasonCount {
+  label: string;
+  noteCount: number;
+  kind:
+    | "missing_prerequisite"
+    | "missing_field"
+    | "value_mismatch"
+    | "exclude_where"
+    | "excluded_path";
+  producerRulesetId?: string;
+  fields?: string[];
 }
 
 export interface RulesetPreflightStats {
@@ -184,6 +208,9 @@ export interface RulesetPreflightStats {
   eligible: number;
   samplePaths: string[];
   sampleItems: PreflightSampleItem[];
+  blockedByPrerequisites: PrerequisiteBlockerSummary[];
+  prerequisiteStageOrder: string[];
+  exclusionReasons: ExclusionReasonCount[];
 }
 
 export type ActiveRulesetState =
@@ -202,8 +229,30 @@ export interface ActiveRulesetStatus {
   glob: string;
   activeState: ActiveRulesetState;
   activeDetail?: string;
+  totalGlobMatched?: number;
   eligibleCount?: number;
   pendingCount?: number;
+  blockedByPrerequisites?: PrerequisiteBlockerSummary[];
+}
+
+export interface ChainedBulkStageSummary {
+  rulesetId: string;
+  summary: BulkApplyRunSummary;
+}
+
+export interface ChainedBulkApplyProgress {
+  stageIndex: number;
+  totalStages: number;
+  rulesetId: string;
+  stageProgress: BulkApplyRunProgress;
+}
+
+export interface ChainedBulkApplyResult {
+  stages: ChainedBulkStageSummary[];
+  totalApplied: number;
+  cancelled: boolean;
+  stoppedReason?: BulkStoppedReason;
+  errors: Array<{ rulesetId: string; path: string; message: string }>;
 }
 
 export interface BulkApplySummary {
@@ -416,6 +465,7 @@ export class DecisionsRunner {
       existingMode?: ExistingValueMode;
       rulesetId?: string;
       config?: DecisionsConfig;
+      frontmatterOverride?: Record<string, unknown>;
       signal?: AbortSignal;
       onRetry?: (info: DecisionsRetryInfo) => void;
     }
@@ -462,6 +512,7 @@ export class DecisionsRunner {
     const matchedRulesets = matched.map(([id]) => id);
     const frontmatter: Record<string, unknown> = {
       ...(this.app.metadataCache.getFileCache(file)?.frontmatter ?? {}),
+      ...(options?.frontmatterOverride ?? {}),
     };
 
     if ((options?.respectOptOut || !options?.force) && isNoteSkipped(frontmatter)) {
@@ -750,14 +801,23 @@ export class DecisionsRunner {
     const fieldsFilter = fieldsSet ? Array.from(fieldsSet) : undefined;
     const forceOrField = force || fieldsFilter !== undefined;
 
-    const scopedRulesets = rulesetId
+    const scopedRulesetEntries: Array<[string, RulesetConfig]> = rulesetId
       ? config.rulesets[rulesetId]
-        ? [config.rulesets[rulesetId]]
+        ? [[rulesetId, config.rulesets[rulesetId]]]
         : []
-      : Object.values(config.rulesets);
-    const hasBodyHashTracking = scopedRulesets.some(
-      (ruleset) => ruleset.track_body_hash !== false
+      : Object.entries(config.rulesets);
+    const hasBodyHashTracking = scopedRulesetEntries.some(
+      ([, ruleset]) => ruleset.track_body_hash !== false
     );
+
+    const depInfoByRuleset = new Map(
+      scopedRulesetEntries.map(([id]) => [id, resolveRulesetDependencies(config, id)])
+    );
+    const targetDepInfo = rulesetId ? depInfoByRuleset.get(rulesetId) : undefined;
+    const prerequisiteStageOrder =
+      targetDepInfo && targetDepInfo.stageOrder.length > 1
+        ? targetDepInfo.stageOrder
+        : [];
 
     const stats: RulesetPreflightStats = {
       totalGlobMatched: 0,
@@ -773,7 +833,19 @@ export class DecisionsRunner {
       eligible: 0,
       samplePaths: [],
       sampleItems: [],
+      blockedByPrerequisites: [],
+      prerequisiteStageOrder,
+      exclusionReasons: [],
     };
+
+    const prereqBlockMap = new Map<
+      string,
+      { noteCount: number; fields: Set<string> }
+    >();
+    const missingManualMap = new Map<string, number>();
+    const valueMismatchMap = new Map<string, number>();
+    const excludeWhereMap = new Map<string, number>();
+    const excludedPathMap = new Map<string, number>();
 
     for (const file of this.app.vault.getMarkdownFiles()) {
       let matched = this.matchRulesetsForPath(file.path, config);
@@ -791,19 +863,89 @@ export class DecisionsRunner {
         continue;
       }
 
-      const eligibleMatched = matched.filter(([, ruleset]) =>
-        evaluateRulesetEligibility({
+      const eligibleMatched: Array<[string, RulesetConfig]> = [];
+      const failedDetails: Array<{
+        id: string;
+        failures: ReturnType<typeof evaluateRulesetEligibilityDetailed>["failures"];
+      }> = [];
+
+      for (const [id, ruleset] of matched) {
+        const res = evaluateRulesetEligibilityDetailed({
           filePath: file.path,
           frontmatter,
           ruleset,
           globalConfig: config,
           ignoredPath: rulesetPath,
           fileMtime: file.stat.mtime,
-        }).eligible
-      );
+        });
+        if (res.eligible) {
+          eligibleMatched.push([id, ruleset]);
+        } else {
+          failedDetails.push({ id, failures: res.failures });
+        }
+      }
 
       if (eligibleMatched.length === 0) {
         stats.filteredOut += 1;
+        const notePrereqProducers = new Map<string, Set<string>>();
+        const noteMissingManual = new Set<string>();
+        const noteValueMismatches = new Set<string>();
+        const noteExcludeWhere = new Set<string>();
+        const noteExcludedPath = new Set<string>();
+        let hasHardDisqualifier = false;
+
+        for (const { id, failures } of failedDetails) {
+          const depInfo = depInfoByRuleset.get(id);
+          for (const failure of failures) {
+            if (failure.kind === "excluded_path") {
+              hasHardDisqualifier = true;
+              noteExcludedPath.add(failure.label);
+            } else if (failure.kind === "exclude_where") {
+              hasHardDisqualifier = true;
+              noteExcludeWhere.add(failure.label);
+            } else if (failure.kind === "value_mismatch") {
+              hasHardDisqualifier = true;
+              noteValueMismatches.add(failure.label);
+            } else if (failure.kind === "missing_field" && failure.field) {
+              const producers = depInfo?.fieldProducers[failure.field];
+              if (producers && producers.length > 0) {
+                for (const producerId of producers) {
+                  const set = notePrereqProducers.get(producerId) ?? new Set<string>();
+                  set.add(failure.field);
+                  notePrereqProducers.set(producerId, set);
+                }
+              } else {
+                noteMissingManual.add(failure.field);
+              }
+            }
+          }
+        }
+
+        if (!hasHardDisqualifier) {
+          for (const [producerId, fields] of notePrereqProducers.entries()) {
+            const entry = prereqBlockMap.get(producerId) ?? {
+              noteCount: 0,
+              fields: new Set<string>(),
+            };
+            entry.noteCount += 1;
+            for (const f of fields) {
+              entry.fields.add(f);
+            }
+            prereqBlockMap.set(producerId, entry);
+          }
+        }
+        for (const field of noteMissingManual) {
+          missingManualMap.set(field, (missingManualMap.get(field) ?? 0) + 1);
+        }
+        for (const label of noteValueMismatches) {
+          valueMismatchMap.set(label, (valueMismatchMap.get(label) ?? 0) + 1);
+        }
+        for (const label of noteExcludeWhere) {
+          excludeWhereMap.set(label, (excludeWhereMap.get(label) ?? 0) + 1);
+        }
+        for (const label of noteExcludedPath) {
+          excludedPathMap.set(label, (excludedPathMap.get(label) ?? 0) + 1);
+        }
         continue;
       }
 
@@ -889,6 +1031,64 @@ export class DecisionsRunner {
       }
     }
 
+    // Build prerequisite blocker summaries and exclusion reason breakdown
+    for (const [producerId, entry] of prereqBlockMap.entries()) {
+      const fields = Array.from(entry.fields);
+      const upstreamPendingCount = options?.skipUpstreamLookup
+        ? 0
+        : this.getRulesetPreflight(config, producerId, 0, timeRange, {
+            includeRuleChanged: true,
+            skipUpstreamLookup: true,
+          }).pending;
+      stats.blockedByPrerequisites.push({
+        rulesetId: producerId,
+        blockedNoteCount: entry.noteCount,
+        missingFields: fields,
+        upstreamPendingCount,
+      });
+      stats.exclusionReasons.push({
+        label: `missing ${fields.join(", ")} (from ${producerId})`,
+        noteCount: entry.noteCount,
+        kind: "missing_prerequisite",
+        producerRulesetId: producerId,
+        fields,
+      });
+    }
+    stats.blockedByPrerequisites.sort(
+      (a, b) => b.blockedNoteCount - a.blockedNoteCount
+    );
+
+    for (const [field, noteCount] of missingManualMap.entries()) {
+      stats.exclusionReasons.push({
+        label: `missing ${field}`,
+        noteCount,
+        kind: "missing_field",
+        fields: [field],
+      });
+    }
+    for (const [label, noteCount] of valueMismatchMap.entries()) {
+      stats.exclusionReasons.push({
+        label,
+        noteCount,
+        kind: "value_mismatch",
+      });
+    }
+    for (const [label, noteCount] of excludeWhereMap.entries()) {
+      stats.exclusionReasons.push({
+        label,
+        noteCount,
+        kind: "exclude_where",
+      });
+    }
+    for (const [label, noteCount] of excludedPathMap.entries()) {
+      stats.exclusionReasons.push({
+        label,
+        noteCount,
+        kind: "excluded_path",
+      });
+    }
+    stats.exclusionReasons.sort((a, b) => b.noteCount - a.noteCount);
+
     return stats;
   }
 
@@ -971,8 +1171,10 @@ export class DecisionsRunner {
         glob: ruleset.glob,
         activeState,
         activeDetail,
+        totalGlobMatched: preflight?.totalGlobMatched,
         eligibleCount: preflight?.eligible,
         pendingCount: preflight?.pending,
+        blockedByPrerequisites: preflight?.blockedByPrerequisites,
       });
     }
 
@@ -1432,6 +1634,16 @@ export class DecisionsRunner {
     excludePaths?: ReadonlySet<string>;
     thresholdOverrides?: ReadonlyMap<string, number>;
     fieldThresholdOverrides?: ReadonlyMap<string, number>;
+    /** Optional in-memory frontmatter overrides (used by chained multi-stage runs before metadataCache refreshes). */
+    frontmatterOverrides?: ReadonlyMap<string, Record<string, unknown>>;
+    /** Optional set of paths whose cooldown check should be bypassed (e.g. written by an earlier stage in the same chained run). */
+    bypassCooldownPaths?: ReadonlySet<string>;
+    /** Optional callback fired after each file's plans are applied. */
+    onFileApplied?: (
+      file: TFile,
+      plans: EvaluationPlan[],
+      frontmatterBefore: Record<string, unknown>
+    ) => void;
   }): Promise<BulkApplyRunSummary> {
     const requestedExistingMode: ExistingValueMode =
       options?.existingMode ?? "respect_rules";
@@ -1556,7 +1768,12 @@ export class DecisionsRunner {
         continue;
       }
 
-      if (!options?.force && cooldownMs > 0 && now - file.stat.mtime < cooldownMs) {
+      if (
+        !options?.force &&
+        !options?.bypassCooldownPaths?.has(file.path) &&
+        cooldownMs > 0 &&
+        now - file.stat.mtime < cooldownMs
+      ) {
         summary.skippedCooldown += 1;
         continue;
       }
@@ -1571,6 +1788,7 @@ export class DecisionsRunner {
 
       const frontmatterSnapshot: Record<string, unknown> = {
         ...(this.app.metadataCache.getFileCache(file)?.frontmatter ?? {}),
+        ...(options?.frontmatterOverrides?.get(file.path) ?? {}),
       };
 
       if ((options?.respectOptOut || !options?.force) && isNoteSkipped(frontmatterSnapshot)) {
@@ -1695,6 +1913,7 @@ export class DecisionsRunner {
           existingMode: effectiveExistingMode,
           rulesetId: options?.rulesetId,
           config,
+          frontmatterOverride: options?.frontmatterOverrides?.get(file.path),
           signal,
           onRetry: (info) => {
             if (info.reason === "rate_limit") {
@@ -1741,6 +1960,11 @@ export class DecisionsRunner {
           try {
             await this.applyPlans(file, plans);
             summary.applied += 1;
+            options?.onFileApplied?.(
+              file,
+              plans,
+              evalResult.frontmatterSnapshot ?? {}
+            );
             emitStage2Progress(file.path, pool.activeLimit);
           } catch (err) {
             writeError = err;
@@ -1784,6 +2008,119 @@ export class DecisionsRunner {
     }
 
     return summary;
+  }
+
+  /**
+   * Executes multiple dependent rulesets sequentially in topological stage order
+   * (e.g. `notes-sensitivity-audit` -> `notes-publish-gate`). Frontmatter writes
+   * from earlier stages are propagated in-memory to subsequent stages so
+   * `where:` preconditions immediately see newly populated fields without
+   * waiting on async `metadataCache` refreshes or tripping file cooldowns.
+   */
+  async runChainedBulkApply(options: {
+    stageOrder: string[];
+    existingMode?: ExistingValueMode;
+    triageMode?: TriageMode;
+    timeRange?: BulkTimeRange;
+    respectOptOut?: boolean;
+    includeRuleChanged?: boolean;
+    includeMissingFields?: boolean;
+    limit?: number;
+    force?: boolean;
+    config?: DecisionsConfig;
+    concurrency?: number;
+    signal?: AbortSignal;
+    onProgress?: (progress: ChainedBulkApplyProgress) => void;
+    onRetry?: (event: BulkRetryEvent) => void;
+  }): Promise<ChainedBulkApplyResult> {
+    let config = options.config;
+    if (!config) {
+      const loaded = await this.loadConfig();
+      if (!loaded.config) {
+        throw new Error(loaded.errors.join("\n"));
+      }
+      config = loaded.config;
+    }
+
+    const result: ChainedBulkApplyResult = {
+      stages: [],
+      totalApplied: 0,
+      cancelled: false,
+      errors: [],
+    };
+
+    const frontmatterOverrides = new Map<string, Record<string, unknown>>();
+    const bypassCooldownPaths = new Set<string>();
+    const totalStages = options.stageOrder.length;
+
+    for (let stageIndex = 0; stageIndex < totalStages; stageIndex += 1) {
+      if (options.signal?.aborted) {
+        result.cancelled = true;
+        break;
+      }
+
+      const rulesetId = options.stageOrder[stageIndex];
+      const stageSummary = await this.runBulkApply({
+        rulesetId,
+        existingMode: options.existingMode,
+        triageMode: options.triageMode,
+        timeRange: options.timeRange,
+        respectOptOut: options.respectOptOut,
+        includeRuleChanged: options.includeRuleChanged,
+        includeMissingFields: options.includeMissingFields,
+        limit: options.limit,
+        force: options.force,
+        config,
+        concurrency: options.concurrency,
+        signal: options.signal,
+        frontmatterOverrides,
+        bypassCooldownPaths,
+        onRetry: options.onRetry,
+        onProgress: (stageProgress) => {
+          options.onProgress?.({
+            stageIndex,
+            totalStages,
+            rulesetId,
+            stageProgress,
+          });
+        },
+        onFileApplied: (file, plans, fmBefore) => {
+          const merged: Record<string, unknown> = {
+            ...fmBefore,
+            ...(frontmatterOverrides.get(file.path) ?? {}),
+          };
+          for (const plan of plans) {
+            for (const [key, value] of Object.entries(plan.fieldPatches)) {
+              merged[key] = value;
+            }
+            if (plan.nextDecisionsState !== undefined) {
+              merged.decisions_state = plan.nextDecisionsState;
+            }
+            if (plan.triageSuggestions.length > 0) {
+              merged.needs_triage = true;
+            }
+          }
+          frontmatterOverrides.set(file.path, merged);
+          bypassCooldownPaths.add(file.path);
+        },
+      });
+
+      result.stages.push({ rulesetId, summary: stageSummary });
+      result.totalApplied += stageSummary.applied;
+      for (const err of stageSummary.errors) {
+        result.errors.push({ rulesetId, path: err.path, message: err.message });
+      }
+      if (stageSummary.cancelled) {
+        result.cancelled = true;
+        break;
+      }
+      if (stageSummary.stoppedReason) {
+        result.stoppedReason = stageSummary.stoppedReason;
+        break;
+      }
+    }
+
+    return result;
   }
 
   async updateRulesetThreshold(

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   evaluateRulesetEligibility,
+  evaluateRulesetEligibilityDetailed,
   extractFilenameDateUtc,
   matchesBulkTimeRange,
   parseCalendarDateUtc,
@@ -868,5 +869,48 @@ describe("evaluateRulesetEligibility", () => {
         })
       ).toBe(false);
     });
+  });
+});
+
+describe("evaluateRulesetEligibilityDetailed", () => {
+  it("collects all missing_field failures and distinguishes them from value_mismatch", () => {
+    const ruleset = makeRuleset({
+      where: {
+        work_sensitive: { eq: false },
+        people_sensitive: { eq: false },
+        public_exposure_risk: { lte: 0 },
+      },
+    });
+
+    const missingRes = evaluateRulesetEligibilityDetailed({
+      filePath: "Notes/a.md",
+      frontmatter: {},
+      ruleset,
+    });
+    expect(missingRes.eligible).toBe(false);
+    if (!missingRes.eligible) {
+      expect(missingRes.failures.map((f) => [f.kind, f.field])).toEqual([
+        ["missing_field", "work_sensitive"],
+        ["missing_field", "people_sensitive"],
+        ["missing_field", "public_exposure_risk"],
+      ]);
+    }
+
+    const mismatchRes = evaluateRulesetEligibilityDetailed({
+      filePath: "Notes/b.md",
+      frontmatter: {
+        work_sensitive: true,
+        people_sensitive: false,
+        public_exposure_risk: 2,
+      },
+      ruleset,
+    });
+    expect(mismatchRes.eligible).toBe(false);
+    if (!mismatchRes.eligible) {
+      expect(mismatchRes.failures.map((f) => [f.kind, f.label])).toEqual([
+        ["value_mismatch", "work_sensitive != false"],
+        ["value_mismatch", "public_exposure_risk > 0"],
+      ]);
+    }
   });
 });
