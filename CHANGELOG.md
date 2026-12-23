@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## 0.13.0-beta.1
+
+Adds per-field fallback behavior (`triage_mode`) with ruleset-default inheritance, fixes the `Ruleset default` target slice bug, removes the redundant info icon in the Ruleset Popover, and updates YAML templates, examples, CLI metadata, and the bundled Agent Skill.
+
+- **Per-field `triage_mode` schema & evaluator (`src/core/types.ts`, `src/core/ruleset-schema.ts`, `src/core/evaluator.ts`, `src/core/diff.ts`):** Added optional `triage_mode` on `noul`, `choice`, and `score` field rules (`field -> ruleset -> root -> plugin setting` precedence), `FieldEvaluation.fieldTriageMode`, surgical `updateRulesetTriageModeInDocument` (supporting set and `null` reset to inherit), and extended `applyTriageMode` / `applyDefaultTriageModes` with per-field and per-ruleset override maps.
+- **Bulk dry-run preview & persistence (`src/plugin/runner.ts`, `src/plugin/bulk-modals.ts`, `styles.css`):** Scoped Step 1's fallback dropdown to the active field pill (`Fallback for <field> (below threshold)` with `Use ruleset default`) or `Ruleset default`, updated chart shading/dots/counts per active target, added uniform/mixed fallback chips in the summary bar and per-row fallback badges in Step 2, combined threshold + fallback changes in the Reset/Save bar and footer save checkbox, threaded overrides through **Apply dry run + remaining**, right-aligned the inline fallback dropdown, and fixed `selectedThresholdTarget.slice(8)` → `.slice(9)` for `Ruleset default`.
+- **Popover polish (`src/plugin/ruleset-popover.ts`):** Removed the redundant `(i)` tooltip icon next to the ruleset version when the ruleset description is already shown inline on the card.
+- **Templates, settings, CLI & Agent Skill:** Updated `decisions.example.yaml` (removed invalid `flag_above` entries), `Decisions Rules.example.md`, `src/plugin/settings.ts` starter rulesets & YAML snippet templates, `src/plugin/settings-tab.ts`, `src/plugin/cli-handlers.ts` (`ignore-filters` param), `src/plugin/agent-skill.ts`, `skills/obsidian-decisions/SKILL.md`, `README.md`, and `AGENTS.md`. Added schema validation coverage in `yaml-templates.test.ts`.
+
 ## 0.11.0
 
 Stable release promoting `0.11.0-beta.1`: pending-aware bulk preflight UI, opt-in missing-field targeting, and non-redundant Ruleset Popover pending badges.
