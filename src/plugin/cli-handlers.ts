@@ -267,7 +267,7 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
   registerCliHandler.call(
     plugin,
     "decisions:dry-run",
-    "Run a non-destructive Decisions API dry run on a single note",
+    "Perform a non-destructive Decisions API dry run on a single note",
     {
       path: {
         value: "folder/note.md",

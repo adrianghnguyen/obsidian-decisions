@@ -2,6 +2,11 @@ import type { App } from "obsidian";
 import { DEFAULT_DECISIONS_MODEL } from "../core/decisions-client";
 import type { TriageMode } from "../core/types";
 
+export type BulkConcurrencySetting = "auto" | "1" | "2" | "4" | "6" | "8";
+
+export const DEFAULT_AUTO_PARALLEL_WORKERS = 4;
+export const DEFAULT_BULK_PARALLEL_THRESHOLD = 200;
+
 export interface DecisionsPluginSettings {
   apiKeySecretId: string;
   rulesetPath: string;
@@ -10,6 +15,8 @@ export interface DecisionsPluginSettings {
   requireBulkApproval: boolean;
   defaultBulkBatchLimit: number;
   defaultTriageMode: TriageMode;
+  bulkConcurrency: BulkConcurrencySetting;
+  bulkParallelThreshold: number;
   debugMode: boolean;
 }
 
@@ -21,8 +28,32 @@ export const DEFAULT_SETTINGS: DecisionsPluginSettings = {
   requireBulkApproval: true,
   defaultBulkBatchLimit: 10,
   defaultTriageMode: "skip_flags",
+  bulkConcurrency: "auto",
+  bulkParallelThreshold: DEFAULT_BULK_PARALLEL_THRESHOLD,
   debugMode: false,
 };
+
+const FIXED_CONCURRENCY_VALUES = new Set(["1", "2", "4", "6", "8"]);
+
+export function resolveBulkConcurrency(
+  pendingCount: number,
+  settings: Pick<DecisionsPluginSettings, "bulkConcurrency" | "bulkParallelThreshold">
+): number {
+  const mode = settings.bulkConcurrency;
+  if (mode === "auto") {
+    const threshold = Math.max(
+      1,
+      Number.isFinite(settings.bulkParallelThreshold)
+        ? Math.floor(settings.bulkParallelThreshold)
+        : DEFAULT_BULK_PARALLEL_THRESHOLD
+    );
+    return pendingCount >= threshold ? DEFAULT_AUTO_PARALLEL_WORKERS : 1;
+  }
+  if (FIXED_CONCURRENCY_VALUES.has(mode)) {
+    return Number.parseInt(mode, 10);
+  }
+  return 1;
+}
 
 export const AUTO_RUN_STORAGE_KEY = "obsidian-decisions:autoRunEnabled";
 
