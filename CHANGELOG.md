@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## 0.9.0-beta.1
+
+Added graceful API failure handling with abortable retries, bulk early-stop with partial results, live retry countdown UI, and a serialized auto-run queue.
+
+- **Client error classification & abortable retries:** Added structured `DecisionsApiError` (`kind`, `retryable`, `retryAfterMs`, `rawMessage`), `DecisionsAbortError`, case-insensitive `Retry-After` (seconds & HTTP-date) and Google `RetryInfo.retryDelay` parsing, daily/spend/billing `QuotaFailure` detection vs retryable RPM/TPM `429`s, a 60s server-delay fail-fast cap, and exponential backoff with jitter on `429`/`408`/`5xx`/network errors.
+- **Bulk early-stop & partial results:** Stopped `runBulkDryRun`, `runBulkApply`, and `runIncrementalCatchUp` immediately on `auth` (`401`/`403`) or `quota_exhausted` errors, or after 2 consecutive retry-exhausted transient failures (counter resets on success), preserving already-evaluated/applied notes with `stoppedReason`.
+- **UI & CLI feedback:** Added a cancellable 1s retry countdown inside `BulkDryRunProgressModal` and `BulkApplyProgressModal`, a `stoppedReason` banner and partial-results title in `BulkReviewModal`, detailed early-stop notices in `BulkApplyProgressModal`, status-bar retry text for single-note runs, and `stoppedReason` in bulk CLI `decisions:apply` text/JSON outputs.
+- **Serialized auto-run queue:** Added `AutoRunQueue` to serialize background auto-classification strictly FIFO (deduplicated by note path), clear the current burst with a single `Notice` on fatal errors, and abort in-flight work cleanly on plugin unload.
+- **Simulated tests:** Added deterministic unit tests covering retry/backoff, `Retry-After`/`RetryInfo`, quota vs RPM classification, abort-during-sleep, bulk early-stop & circuit breaker, and auto-run serialization.
+
 ## 0.8.1
 
 Stable release promoting `0.8.1-beta.1`: inline **Randomize** sample toggle inside the **Sample size** row of the **Bulk classify** setup modal.
