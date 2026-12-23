@@ -219,7 +219,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("When AI isn't confident")
       .setDesc(
-        "Choose what happens when a property falls below your confidence threshold. Skip keeps frontmatter clean; Flag adds needs_triage with suggestions; Best guesses applies the top guess anyway. Risk alerts still notify you separately."
+        "Default fallback when a property falls below its confidence threshold. Skip keeps frontmatter clean; Flag adds needs_triage with suggestions; Best guesses applies the top guess anyway. Rulesets and individual fields can override this default via triage_mode."
       )
       .addDropdown((dropdown) =>
         dropdown
@@ -327,7 +327,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
       .setClass("decisions-settings-wrap")
       .setName("Agent skill")
       .setDesc(
-        `Install the bundled SKILL.md to ${VAULT_AGENT_SKILL_PATH} (auto-discovered vault-wide by AI agents). Pairs with \`obsidian decisions:help\`, \`decisions:validate\`, and \`decisions:dry-run\`.`
+        `Install the bundled SKILL.md to ${VAULT_AGENT_SKILL_PATH} (auto-discovered vault-wide by AI agents). Pairs with \`obsidian decisions:help\`, \`decisions:validate\`, \`decisions:dry-run\`, and \`decisions:apply\`.`
       )
       .addButton((button) =>
         button.setButtonText("Install / Update skill").onClick(async () => {

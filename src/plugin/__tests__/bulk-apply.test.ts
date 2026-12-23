@@ -933,4 +933,66 @@ describe("resolveBulkConcurrency & parallel bulk runs", () => {
     expect(secondRun.stoppedReason).toBeUndefined();
     expect(mockTransport).toHaveBeenCalledTimes(3);
   });
+
+  it("threads per-field and ruleset triage mode overrides through runBulkApply", async () => {
+    const file = makeFile("Notes/mixed.md");
+    const harness = makeHarness([{ file }], fastRetry, { bulkConcurrency: "1" });
+    const mixedConfig: DecisionsConfig = {
+      rulesets: {
+        demo: {
+          glob: "Notes/**/*.md",
+          version: 1,
+          auto_apply_threshold: 0.85,
+          triage_mode: "skip_flags",
+          fields: {
+            mood: {
+              type: "choice",
+              instructions: "Mood?",
+              criteria: { calm: "Calm", stressed: "Stressed" },
+            },
+            status: {
+              type: "choice",
+              instructions: "Status?",
+              criteria: { todo: "Todo", done: "Done" },
+            },
+            category: {
+              type: "choice",
+              instructions: "Category?",
+              criteria: { work: "Work", home: "Home" },
+            },
+          },
+        },
+      },
+    };
+
+    mockTransport.mockResolvedValue({
+      status: 200,
+      text: JSON.stringify({
+        answers: {
+          mood: { type: "choice", choice: "calm", probabilities: { calm: 0.7, stressed: 0.3 }, confidence: 0.7 },
+          status: { type: "choice", choice: "todo", probabilities: { todo: 0.72, done: 0.28 }, confidence: 0.72 },
+          category: { type: "choice", choice: "work", probabilities: { work: 0.75, home: 0.25 }, confidence: 0.75 },
+        },
+      }),
+    });
+
+    const summary = await harness.runner.runBulkApply({
+      config: mixedConfig,
+      triageMode: "skip_flags",
+      fieldTriageModeOverrides: new Map([
+        ["demo::mood", "apply_best_guess"],
+        ["demo::status", "write_flags"],
+      ]),
+    });
+
+    expect(summary.applied).toBe(1);
+    const fm = harness.writtenFrontmatters.get("Notes/mixed.md");
+    expect(fm?.mood).toBe("calm");
+    expect(fm?.status).toBeUndefined();
+    expect(fm?.category).toBeUndefined();
+    expect(fm?.needs_triage).toBe(true);
+    expect(fm?.triage_suggestions).toEqual([
+      expect.stringContaining("status:"),
+    ]);
+  });
 });

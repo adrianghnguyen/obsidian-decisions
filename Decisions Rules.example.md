@@ -14,12 +14,15 @@ Classifies daily notes into a main theme, mood score, and live blocker flag.
 
 ```yaml
 daily-notes:
+  description: "Classifies daily journal entries into theme, mood, and open blockers."
   glob: "Private/daily_notes/*.md"
   version: 1
   auto_apply_threshold: 0.85
+  triage_mode: skip_flags
   fields:
     primary_theme:
       type: choice
+      description: "Primary focus area for the day."
       write_mode: fill_if_empty
       instructions: "Pick the main theme of this daily note."
       criteria:
@@ -29,7 +32,9 @@ daily-notes:
         learning: "Reading, courses, or research"
     mood:
       type: score
+      description: "Overall emotional tone on a 1–5 scale."
       write_mode: fill_if_empty
+      triage_mode: apply_best_guess
       instructions: "Rate overall mood from the tone and events."
       criteria:
         - "1 - Very low"
@@ -85,10 +90,11 @@ inbox-triage:
 
 ## Publish Guard
 
-Asymmetric low-threshold safety checks before publishing notes publicly.
+Standard confidence safety checks before publishing notes publicly.
 
 ```yaml
 publish-guard:
+  description: "Checks notes for private or sensitive material before publishing."
   glob: "Public/**/*.md"
   version: 1
   fields:

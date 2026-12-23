@@ -643,29 +643,58 @@ export function applyThresholdOverride(
  * Produces shallow-cloned EvaluationPlans applying a TriageMode to low-confidence
  * (`status === "triage"`) fields.
  * Optional `acceptedGuessKeys` (`rulesetId::field`) promotes individual uncertain
- * fields even when `mode` is `"skip_flags"` or `"write_flags"`.
+ * fields even when the resolved mode is `"skip_flags"` or `"write_flags"`.
+ * Optional `fieldTriageModes` (`rulesetId::field` -> mode or `null` to inherit)
+ * and `rulesetTriageModes` (`rulesetId` -> mode) override effective fallback modes
+ * per field / per ruleset.
  */
 export function applyTriageMode(
   plans: EvaluationPlan[],
   mode: TriageMode,
-  acceptedGuessKeys?: ReadonlySet<string>
+  acceptedGuessKeys?: ReadonlySet<string>,
+  fieldTriageModes?: ReadonlyMap<string, TriageMode | null>,
+  rulesetTriageModes?: ReadonlyMap<string, TriageMode>
 ): EvaluationPlan[] {
-  if (mode === "write_flags" && (!acceptedGuessKeys || acceptedGuessKeys.size === 0)) {
+  const hasFieldOverrides = Boolean(fieldTriageModes && fieldTriageModes.size > 0);
+  const hasRulesetOverrides = Boolean(rulesetTriageModes && rulesetTriageModes.size > 0);
+  const hasGuesses = Boolean(acceptedGuessKeys && acceptedGuessKeys.size > 0);
+  const hasFieldTriageMode = plans.some((plan) =>
+    plan.fieldEvaluations.some((ev) => ev.fieldTriageMode !== undefined)
+  );
+
+  if (
+    mode === "write_flags" &&
+    !hasGuesses &&
+    !hasFieldOverrides &&
+    !hasRulesetOverrides &&
+    !hasFieldTriageMode
+  ) {
     return plans;
   }
 
   return plans.map((plan) => {
     const removedMessages = new Set<string>();
     const nextPatches: Record<string, unknown> = { ...plan.fieldPatches };
+    const rulesetFallback: TriageMode =
+      rulesetTriageModes?.get(plan.rulesetId) ?? mode;
 
     const nextEvaluations = plan.fieldEvaluations.map((ev): FieldEvaluation => {
       if (ev.status !== "triage") {
         return ev;
       }
       const key = makeOverwriteKey(plan.rulesetId, ev.field);
+      let effectiveMode: TriageMode;
+      if (fieldTriageModes?.has(key)) {
+        effectiveMode = fieldTriageModes.get(key) ?? rulesetFallback;
+      } else if (ev.fieldTriageMode) {
+        effectiveMode = ev.fieldTriageMode;
+      } else {
+        effectiveMode = rulesetFallback;
+      }
+
       const promoted =
         isGuessSelectableEvaluation(ev) &&
-        (mode === "apply_best_guess" || (acceptedGuessKeys?.has(key) ?? false));
+        (effectiveMode === "apply_best_guess" || (acceptedGuessKeys?.has(key) ?? false));
 
       if (promoted) {
         if (ev.triageMessage) removedMessages.add(ev.triageMessage);
@@ -678,7 +707,7 @@ export function applyTriageMode(
         };
       }
 
-      if (mode === "skip_flags" || mode === "apply_best_guess") {
+      if (effectiveMode === "skip_flags" || effectiveMode === "apply_best_guess") {
         if (ev.triageMessage) removedMessages.add(ev.triageMessage);
         return {
           ...ev,
@@ -687,7 +716,7 @@ export function applyTriageMode(
         };
       }
 
-      // mode === "write_flags" and not promoted: keep untouched
+      // effectiveMode === "write_flags" and not promoted: keep untouched
       return ev;
     });
 

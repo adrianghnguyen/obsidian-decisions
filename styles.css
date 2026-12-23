@@ -735,9 +735,14 @@
 
 .decisions-triage-label-wrap {
   display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 6px 10px;
+  flex-direction: column;
+  flex: 1 1 280px;
+  min-width: 0;
+  gap: 2px;
+}
+
+.decisions-triage-select {
+  flex-shrink: 0;
 }
 
 .decisions-triage-label-wrap .decisions-preview-meta {
@@ -1946,6 +1951,37 @@
   font-size: var(--font-ui-smaller);
   color: var(--text-muted);
   white-space: nowrap;
+}
+
+.decisions-summary-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.decisions-summary-chips code {
+  font-size: inherit;
+  background: transparent;
+  padding: 0;
+  color: inherit;
+}
+
+.decisions-overview-fallback-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  padding: 1px 6px;
+  border-radius: var(--radius-s);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-medium);
+  white-space: nowrap;
+  border: 1px solid var(--background-modifier-border);
+}
+
+.decisions-overview-fallback-badge.is-inherited {
+  color: var(--text-muted);
+  background: transparent;
 }
 
 .decisions-overview-col-stack {

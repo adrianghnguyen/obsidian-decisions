@@ -17,7 +17,7 @@ export const DECISIONS_CLI_COMMANDS = [
   {
     id: "decisions:dry-run",
     usage:
-      'obsidian decisions:dry-run path="<note.md>" [force=true] [fields=a,b] [existing=respect_rules|review_overwrites|overwrite_changed] [changed_only=true] [format=text|json]',
+      'obsidian decisions:dry-run path="<note.md>" [force=true] [fields=a,b] [existing=respect_rules|review_overwrites|overwrite_changed] [changed_only=true] [ignore-filters=true] [format=text|json]',
     description:
       "Evaluate one note without writing and return probabilities, proposed overwrites, summary stats, and unified frontmatter diff.",
   },

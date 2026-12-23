@@ -1,6 +1,12 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseRulesetDocument } from "../../core/ruleset-schema";
-import { YAML_SNIPPET_TEMPLATES } from "../settings";
+import {
+  STARTER_RULESET_MARKDOWN,
+  STARTER_RULESET_YAML,
+  YAML_SNIPPET_TEMPLATES,
+} from "../settings";
 
 function indent(text: string, spaces: number): string {
   const pad = " ".repeat(spaces);
@@ -46,6 +52,24 @@ describe("YAML_SNIPPET_TEMPLATES", () => {
       const result = parseRulesetDocument(doc, "decision-plugin.md");
       expect(result.errors, `Template "${tpl.id}" failed validation`).toEqual([]);
       expect(result.config, `Template "${tpl.id}" returned null config`).not.toBeNull();
+    }
+  });
+
+  it("keeps starter rulesets and example files valid against the schema", () => {
+    const starterMd = parseRulesetDocument(STARTER_RULESET_MARKDOWN, "decision-plugin.md");
+    expect(starterMd.errors).toEqual([]);
+    expect(starterMd.config).not.toBeNull();
+
+    const starterYaml = parseRulesetDocument(STARTER_RULESET_YAML, "decisions.yaml");
+    expect(starterYaml.errors).toEqual([]);
+    expect(starterYaml.config).not.toBeNull();
+
+    const repoRoot = path.resolve(__dirname, "../../..");
+    for (const filename of ["decisions.example.yaml", "Decisions Rules.example.md"]) {
+      const content = fs.readFileSync(path.join(repoRoot, filename), "utf8");
+      const res = parseRulesetDocument(content, filename);
+      expect(res.errors, `${filename} failed validation`).toEqual([]);
+      expect(res.config, `${filename} returned null config`).not.toBeNull();
     }
   });
 });

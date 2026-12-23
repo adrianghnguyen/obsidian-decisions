@@ -445,4 +445,40 @@ describe("evaluator", () => {
       "Shown even when answer is missing."
     );
   });
+
+  it("propagates per-field triage_mode onto FieldEvaluation.fieldTriageMode", () => {
+    const ruleset: RulesetConfig = {
+      ...sampleRuleset,
+      fields: {
+        mood: {
+          type: "score",
+          triage_mode: "apply_best_guess",
+          instructions: "Rate mood.",
+          criteria: ["1 - Low", "2 - High"],
+        },
+        meditation: {
+          type: "noul",
+          instructions: "Did the author meditate?",
+        },
+      },
+      tag_rules: undefined,
+    };
+    const { tagKeyMap } = buildQuestionsForRuleset(ruleset);
+    const plan = evaluateRulesetResponse({
+      rulesetId: "daily-notes",
+      ruleset,
+      frontmatter: {},
+      response: {
+        answers: {
+          mood: { type: "score", score: 0.4, confidence: 0.6 },
+          meditation: { type: "noul", noul: 0.4, confidence: 0.6 },
+        },
+      },
+      tagKeyMap,
+    });
+    expect(plan.fieldEvaluations.find((e) => e.field === "mood")?.fieldTriageMode).toBe(
+      "apply_best_guess"
+    );
+    expect(plan.fieldEvaluations.find((e) => e.field === "meditation")?.fieldTriageMode).toBeUndefined();
+  });
 });

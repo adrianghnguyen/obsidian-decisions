@@ -2,12 +2,15 @@ model: gemini-decision-2
 
 rulesets:
   daily-notes:
+    description: "Classifies daily journal entries into theme, mood, and open blockers."
     glob: "Private/daily_notes/*.md"
     version: 1
     auto_apply_threshold: 0.85
+    triage_mode: skip_flags
     fields:
       primary_theme:
         type: choice
+        description: "Primary focus area for the day."
         write_mode: fill_if_empty
         instructions: "Pick the main theme of this daily note."
         criteria:
@@ -17,7 +20,9 @@ rulesets:
           learning: "Reading, courses, or research"
       mood:
         type: score
+        description: "Overall emotional tone on a 1–5 scale."
         write_mode: fill_if_empty
+        triage_mode: apply_best_guess
         instructions: "Rate overall mood from the tone and events."
         criteria:
           - "1 - Very low"
@@ -161,31 +166,32 @@ rulesets:
         instructions: "Does it rely on dated facts, versions, or plans that likely go stale?"
 
   publish-guard:
+    description: "Standard confidence safety checks before publishing notes publicly."
     glob: "Public/**/*.md"
     version: 1
     fields:
       contains_pii:
         type: noul
-        flag_above: 0.15
+        threshold: 0.85
         write_mode: update
         instructions: "Contains personal addresses, phone numbers, emails, or financial/medical details?"
       mentions_private_names:
         type: noul
-        flag_above: 0.20
+        threshold: 0.85
         write_mode: update
         instructions: "Names private individuals (colleagues, friends, family) in non-public context?"
       work_confidential:
         type: noul
-        flag_above: 0.15
+        threshold: 0.85
         write_mode: update
         instructions: "Contains internal employer metrics, unreleased plans, or proprietary details?"
       contains_secrets:
         type: noul
-        flag_above: 0.10
+        threshold: 0.85
         write_mode: update
         instructions: "Looks like an API key, token, password, or private URL?"
       has_broken_private_context:
         type: noul
-        flag_above: 0.70
+        threshold: 0.85
         write_mode: update
         instructions: "Relies on unexplained private wikilinks or TODOs that would confuse outside readers?"

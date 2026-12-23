@@ -818,4 +818,83 @@ describe("diff helpers", () => {
     const [overview] = summarizeBulkFieldOverviews([{ plans: [plan] }]);
     expect(overview.description).toBe("Overall emotional tone from 1 to 10.");
   });
+
+  it("applies per-field triage_mode overrides, null inherit reset, and applyDefaultTriageModes", () => {
+    const plan = makePlan({
+      rulesetId: "daily",
+      defaultTriageMode: "skip_flags",
+      fieldPatches: {},
+      triageSuggestions: [
+        "mood: calm (0.72)",
+        "status: todo (0.74)",
+        "category: work (0.79)",
+      ],
+      fieldEvaluations: [
+        {
+          field: "mood",
+          type: "choice",
+          status: "triage",
+          fieldTriageMode: "apply_best_guess",
+          writeMode: "fill_if_empty",
+          proposedValue: "calm",
+          wouldChange: true,
+          meetsThreshold: false,
+          probabilityOrConfidence: 0.72,
+          thresholdUsed: 0.85,
+          triageMessage: "mood: calm (0.72)",
+        },
+        {
+          field: "status",
+          type: "choice",
+          status: "triage",
+          writeMode: "fill_if_empty",
+          proposedValue: "todo",
+          wouldChange: true,
+          meetsThreshold: false,
+          probabilityOrConfidence: 0.74,
+          thresholdUsed: 0.85,
+          triageMessage: "status: todo (0.74)",
+        },
+        {
+          field: "category",
+          type: "choice",
+          status: "triage",
+          writeMode: "fill_if_empty",
+          proposedValue: "work",
+          wouldChange: true,
+          meetsThreshold: false,
+          probabilityOrConfidence: 0.79,
+          thresholdUsed: 0.85,
+          triageMessage: "category: work (0.79)",
+        },
+      ],
+    });
+
+    // applyDefaultTriageModes respects saved fieldTriageMode while others inherit skip_flags
+    const [defaultApplied] = applyDefaultTriageModes([plan]);
+    expect(defaultApplied.fieldPatches).toEqual({ mood: "calm" });
+    expect(defaultApplied.fieldEvaluations.find((e) => e.field === "mood")?.appliedBestGuess).toBe(true);
+    expect(defaultApplied.fieldEvaluations.find((e) => e.field === "status")?.triageSkipped).toBe(true);
+    expect(defaultApplied.fieldEvaluations.find((e) => e.field === "category")?.triageSkipped).toBe(true);
+    expect(defaultApplied.triageSuggestions).toEqual([]);
+
+    // Explicit field override + null reset to inherit ruleset override
+    const fieldModes = new Map([
+      [makeOverwriteKey("daily", "mood"), null],
+      [makeOverwriteKey("daily", "status"), "write_flags" as const],
+    ]);
+    const rulesetModes = new Map([["daily", "skip_flags" as const]]);
+    const [overridden] = applyTriageMode(
+      [plan],
+      "apply_best_guess",
+      undefined,
+      fieldModes,
+      rulesetModes
+    );
+    expect(overridden.fieldPatches).toEqual({});
+    expect(overridden.fieldEvaluations.find((e) => e.field === "mood")?.triageSkipped).toBe(true);
+    expect(overridden.fieldEvaluations.find((e) => e.field === "status")?.triageSkipped).toBeUndefined();
+    expect(overridden.fieldEvaluations.find((e) => e.field === "category")?.triageSkipped).toBe(true);
+    expect(overridden.triageSuggestions).toEqual(["status: todo (0.74)"]);
+  });
 });

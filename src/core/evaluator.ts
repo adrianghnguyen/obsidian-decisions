@@ -314,6 +314,7 @@ function evaluateField(
     writeMode,
     ...(rule.description ? { description: rule.description } : {}),
     ...(hasCustomThreshold ? { hasCustomThreshold: true } : {}),
+    ...(rule.triage_mode ? { fieldTriageMode: rule.triage_mode } : {}),
   };
 
   if (writeMode === "fill_if_empty" && hasExisting) {

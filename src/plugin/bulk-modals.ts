@@ -89,21 +89,29 @@ export interface BulkRunOptions {
 const TRIAGE_MODE_OPTIONS: ReadonlyArray<{
   value: TriageMode;
   label: string;
+  shortLabel: string;
+  chipLabel: string;
   desc: string;
 }> = [
   {
     value: "skip_flags",
     label: "Skip review flags (leave blank)",
+    shortLabel: "Leave blank",
+    chipLabel: "blank",
     desc: "Leaves properties blank when confidence is below your threshold — no review flags or suggestions added.",
   },
   {
     value: "write_flags",
     label: "Flag for review (below threshold)",
+    shortLabel: "Flag for review",
+    chipLabel: "flagged",
     desc: "Flags notes for review (needs_triage + suggestions) because confidence fell below your threshold.",
   },
   {
     value: "apply_best_guess",
     label: "Apply best guesses (below threshold)",
+    shortLabel: "Apply best guesses",
+    chipLabel: "best guess",
     desc: "Applies the AI's top guess even though confidence is below your threshold (without adding review flags).",
   },
 ];
@@ -113,6 +121,26 @@ function getTriageModeDesc(mode: TriageMode): string {
     TRIAGE_MODE_OPTIONS.find((opt) => opt.value === mode)?.desc ??
     TRIAGE_MODE_OPTIONS[0].desc
   );
+}
+
+function getTriageModeShortLabel(mode: TriageMode): string {
+  return (
+    TRIAGE_MODE_OPTIONS.find((opt) => opt.value === mode)?.shortLabel ??
+    TRIAGE_MODE_OPTIONS[0].shortLabel
+  );
+}
+
+function getTriageModeChipLabel(mode: TriageMode): string {
+  return (
+    TRIAGE_MODE_OPTIONS.find((opt) => opt.value === mode)?.chipLabel ??
+    TRIAGE_MODE_OPTIONS[0].chipLabel
+  );
+}
+
+function getTriageModeBadgeClass(mode: TriageMode): string {
+  if (mode === "apply_best_guess") return "decisions-badge-guess";
+  if (mode === "write_flags") return "decisions-badge-triage";
+  return "decisions-badge-skip";
 }
 
 function formatTimestampForFilename(date: Date): string {
@@ -1321,6 +1349,8 @@ export interface BulkApplyProgressParams {
   excludePaths?: ReadonlySet<string>;
   thresholdOverrides?: ReadonlyMap<string, number>;
   fieldThresholdOverrides?: ReadonlyMap<string, number>;
+  rulesetTriageModeOverrides?: ReadonlyMap<string, TriageMode>;
+  fieldTriageModeOverrides?: ReadonlyMap<string, TriageMode | null>;
   remainingEstimate?: number;
 }
 
@@ -1782,6 +1812,8 @@ export class BulkApplyProgressModal extends Modal {
           excludePaths: this.params.excludePaths,
           thresholdOverrides: this.params.thresholdOverrides,
           fieldThresholdOverrides: this.params.fieldThresholdOverrides,
+          rulesetTriageModeOverrides: this.params.rulesetTriageModeOverrides,
+          fieldTriageModeOverrides: this.params.fieldTriageModeOverrides,
           onFileApplied: (file, plans, fmBefore) => {
             const merged: Record<string, unknown> = {
               ...fmBefore,
@@ -1922,6 +1954,10 @@ export class BulkReviewModal extends Modal {
     }
   >();
   private readonly fieldThresholdOverrides = new Map<string, number>();
+  private readonly savedTriageModes = new Map<string, TriageMode>();
+  private readonly triageModeOverrides = new Map<string, TriageMode>();
+  private readonly savedFieldTriageModes = new Map<string, TriageMode | undefined>();
+  private readonly fieldTriageModeOverrides = new Map<string, TriageMode | null>();
   private selectedThresholdTarget = ""; // "field::<rulesetId>::<field>" | "ruleset::<rulesetId>"
   private editingInlineFieldKey: string | null = null;
   private saveThresholdsOnApprove = false;
@@ -1966,6 +2002,12 @@ export class BulkReviewModal extends Modal {
         ) {
           this.savedThresholds.set(plan.rulesetId, plan.rulesetThreshold);
         }
+        if (!this.savedTriageModes.has(plan.rulesetId)) {
+          this.savedTriageModes.set(
+            plan.rulesetId,
+            plan.defaultTriageMode ?? this.triageMode
+          );
+        }
         for (const ev of plan.fieldEvaluations) {
           if (ev.status !== "missing_answer") {
             const key = makeOverwriteKey(plan.rulesetId, ev.field);
@@ -1976,6 +2018,9 @@ export class BulkReviewModal extends Modal {
                 value: ev.thresholdUsed,
                 hasCustomThreshold: ev.hasCustomThreshold === true,
               });
+            }
+            if (!this.savedFieldTriageModes.has(key)) {
+              this.savedFieldTriageModes.set(key, ev.fieldTriageMode);
             }
           }
           if (shouldPrecheckOverwrite(ev, result.existingMode)) {
@@ -2032,6 +2077,138 @@ export class BulkReviewModal extends Modal {
     const info = this.savedFieldThresholds.get(fieldKey);
     if (!info) return false;
     return Math.round(this.getEffectiveFieldThreshold(fieldKey) * 100) !== Math.round(info.value * 100);
+  }
+
+  private getEffectiveRulesetTriageMode(rulesetId: string): TriageMode {
+    return (
+      this.triageModeOverrides.get(rulesetId) ??
+      this.savedTriageModes.get(rulesetId) ??
+      this.triageMode
+    );
+  }
+
+  private getEffectiveFieldTriageMode(fieldKey: string): TriageMode {
+    const info = this.savedFieldThresholds.get(fieldKey);
+    const rulesetFallback = info
+      ? this.getEffectiveRulesetTriageMode(info.rulesetId)
+      : this.triageMode;
+    if (this.fieldTriageModeOverrides.has(fieldKey)) {
+      return this.fieldTriageModeOverrides.get(fieldKey) ?? rulesetFallback;
+    }
+    const saved = this.savedFieldTriageModes.get(fieldKey);
+    return saved ?? rulesetFallback;
+  }
+
+  private getFieldTriageOverrideValue(fieldKey: string): TriageMode | "inherit" {
+    if (this.fieldTriageModeOverrides.has(fieldKey)) {
+      return this.fieldTriageModeOverrides.get(fieldKey) ?? "inherit";
+    }
+    return this.savedFieldTriageModes.get(fieldKey) ?? "inherit";
+  }
+
+  private isFieldTriageModeCustom(fieldKey: string): boolean {
+    return this.getFieldTriageOverrideValue(fieldKey) !== "inherit";
+  }
+
+  private isFieldTriageModeModified(fieldKey: string): boolean {
+    const saved = this.savedFieldTriageModes.get(fieldKey) ?? "inherit";
+    return this.getFieldTriageOverrideValue(fieldKey) !== saved;
+  }
+
+  private isRulesetTriageModeModified(rulesetId: string): boolean {
+    const saved = this.savedTriageModes.get(rulesetId) ?? this.triageMode;
+    return this.getEffectiveRulesetTriageMode(rulesetId) !== saved;
+  }
+
+  private getAllModifiedTriageModeChanges(): Array<{
+    label: string;
+    rulesetId: string;
+    nextMode: TriageMode | null;
+    fieldName?: string;
+    overrideKind: "ruleset" | "field";
+    overrideKey: string;
+  }> {
+    const changes: Array<{
+      label: string;
+      rulesetId: string;
+      nextMode: TriageMode | null;
+      fieldName?: string;
+      overrideKind: "ruleset" | "field";
+      overrideKey: string;
+    }> = [];
+
+    for (const [rulesetId, override] of this.triageModeOverrides.entries()) {
+      const saved = this.savedTriageModes.get(rulesetId) ?? this.triageMode;
+      if (override !== saved) {
+        changes.push({
+          label: `${rulesetId} default fallback → ${getTriageModeShortLabel(override)}`,
+          rulesetId,
+          nextMode: override,
+          overrideKind: "ruleset",
+          overrideKey: rulesetId,
+        });
+      }
+    }
+
+    for (const [fieldKey, override] of this.fieldTriageModeOverrides.entries()) {
+      const info = this.savedFieldThresholds.get(fieldKey);
+      if (!info) continue;
+      const saved = this.savedFieldTriageModes.get(fieldKey);
+      const savedNormalized: TriageMode | null = saved ?? null;
+      if (override !== savedNormalized) {
+        const desc =
+          override === null
+            ? "use ruleset default"
+            : getTriageModeShortLabel(override);
+        changes.push({
+          label: `${info.field} fallback → ${desc}`,
+          rulesetId: info.rulesetId,
+          nextMode: override,
+          fieldName: info.field,
+          overrideKind: "field",
+          overrideKey: fieldKey,
+        });
+      }
+    }
+
+    return changes;
+  }
+
+  private async saveTriageModeChange(
+    rulesetId: string,
+    nextMode: TriageMode | null,
+    overrideKind: "ruleset" | "field",
+    overrideKey: string,
+    fieldName?: string
+  ): Promise<boolean> {
+    const res = await this.runner.updateRulesetTriageMode(
+      rulesetId,
+      nextMode,
+      fieldName
+    );
+    if (!res.saved) {
+      new Notice(`Failed to save fallback mode: ${res.error ?? "Unknown error"}`);
+      return false;
+    }
+    if (overrideKind === "ruleset") {
+      if (nextMode !== null) {
+        this.savedTriageModes.set(rulesetId, nextMode);
+      }
+      this.triageModeOverrides.delete(rulesetId);
+      new Notice(
+        `Updated ${rulesetId} default fallback to ${getTriageModeShortLabel(nextMode ?? this.triageMode)}.`
+      );
+    } else {
+      this.savedFieldTriageModes.set(overrideKey, nextMode ?? undefined);
+      this.fieldTriageModeOverrides.delete(overrideKey);
+      new Notice(
+        nextMode === null
+          ? `Reset ${fieldName ?? overrideKey} fallback to inherit ruleset default.`
+          : `Updated ${fieldName ?? overrideKey} fallback to ${getTriageModeShortLabel(nextMode)}.`
+      );
+    }
+    this.onRulesetUpdated?.();
+    return true;
   }
 
   private getAllModifiedThresholdChanges(): Array<{
@@ -2189,7 +2366,13 @@ export class BulkReviewModal extends Modal {
       this.result.existingMode,
       overwriteSet
     );
-    const adjustedPlans = applyTriageMode(withOverwrites, this.triageMode, guessSet);
+    const adjustedPlans = applyTriageMode(
+      withOverwrites,
+      this.triageMode,
+      guessSet,
+      this.fieldTriageModeOverrides,
+      this.triageModeOverrides
+    );
     return { ...item, plans: adjustedPlans };
   }
 
@@ -2319,15 +2502,34 @@ export class BulkReviewModal extends Modal {
     ];
     summaryTop.createSpan({ text: topParts.join(" · ") });
 
-    if (this.triageMode === "skip_flags") {
+    const fieldKeys = Array.from(this.savedFieldThresholds.keys());
+    const effectiveModes = fieldKeys.map((k) => this.getEffectiveFieldTriageMode(k));
+    const uniqueModes = new Set<TriageMode>(effectiveModes);
+    if (uniqueModes.size === 1) {
+      const onlyMode = effectiveModes[0];
+      summaryTop.createSpan({
+        cls: `decisions-badge ${getTriageModeBadgeClass(onlyMode)}`,
+        text: `All fields: ${getTriageModeShortLabel(onlyMode)}`,
+      });
+    } else if (uniqueModes.size > 1) {
+      const chipsWrap = summaryTop.createDiv({ cls: "decisions-summary-chips" });
+      for (const [fieldKey, info] of this.savedFieldThresholds.entries()) {
+        const effMode = this.getEffectiveFieldTriageMode(fieldKey);
+        const chip = chipsWrap.createSpan({
+          cls: `decisions-badge ${getTriageModeBadgeClass(effMode)}`,
+        });
+        chip.createEl("code", { text: info.field });
+        chip.appendText(`: ${getTriageModeChipLabel(effMode)}`);
+      }
+    } else if (this.triageMode === "skip_flags") {
       summaryTop.createSpan({
         cls: "decisions-badge decisions-badge-skip",
-        text: "Clean frontmatter (flags skipped)",
+        text: "All fields: Leave blank",
       });
     } else if (this.triageMode === "apply_best_guess") {
       summaryTop.createSpan({
         cls: "decisions-badge decisions-badge-guess",
-        text: "Applying best guesses (no flags)",
+        text: "All fields: Apply best guesses",
       });
     }
 
@@ -2588,12 +2790,17 @@ export class BulkReviewModal extends Modal {
     });
 
     const footerRight = footer.createDiv({ cls: "decisions-footer-right" });
-    const modifiedChanges = this.getAllModifiedThresholdChanges();
-    if (modifiedChanges.length > 0) {
+    const modifiedThresholdChanges = this.getAllModifiedThresholdChanges();
+    const modifiedTriageChanges = this.getAllModifiedTriageModeChanges();
+    const allModifiedLabels = [
+      ...modifiedThresholdChanges.map((c) => c.label),
+      ...modifiedTriageChanges.map((c) => c.label),
+    ];
+    if (allModifiedLabels.length > 0) {
       const saveCbLabel = footerRight.createEl("label", {
         cls: "decisions-threshold-save-cb",
         attr: {
-          "aria-label": `Will update: ${modifiedChanges.map((c) => c.label).join(", ")}`,
+          "aria-label": `Will update: ${allModifiedLabels.join(", ")}`,
         },
       });
       const saveCb = saveCbLabel.createEl("input", { type: "checkbox" });
@@ -2601,7 +2808,12 @@ export class BulkReviewModal extends Modal {
       saveCb.addEventListener("change", () => {
         this.saveThresholdsOnApprove = saveCb.checked;
       });
-      saveCbLabel.createSpan({ text: "Save threshold changes to ruleset" });
+      saveCbLabel.createSpan({
+        text:
+          modifiedTriageChanges.length > 0
+            ? "Save rule changes to ruleset"
+            : "Save threshold changes to ruleset",
+      });
     }
 
     const footerBtns = footerRight.createDiv({ cls: "decisions-footer-buttons" });
@@ -2610,15 +2822,26 @@ export class BulkReviewModal extends Modal {
 
     const persistThresholdsIfChecked = async (): Promise<number> => {
       if (!this.saveThresholdsOnApprove) return 0;
-      const pendingChanges = this.getAllModifiedThresholdChanges();
+      const pendingThresholds = this.getAllModifiedThresholdChanges();
+      const pendingTriage = this.getAllModifiedTriageModeChanges();
       let savedCount = 0;
-      for (const change of pendingChanges) {
+      for (const change of pendingThresholds) {
         const ok = await this.saveThresholdChange(
           change.rulesetId,
           change.nextValue,
           change.overrideKind,
           change.overrideKey,
           change.field
+        );
+        if (ok) savedCount += 1;
+      }
+      for (const change of pendingTriage) {
+        const ok = await this.saveTriageModeChange(
+          change.rulesetId,
+          change.nextMode,
+          change.overrideKind,
+          change.overrideKey,
+          change.fieldName
         );
         if (ok) savedCount += 1;
       }
@@ -2728,6 +2951,8 @@ export class BulkReviewModal extends Modal {
         const excludePaths = new Set(this.result.items.map((item) => item.path));
         const thresholdOverrides = new Map(this.thresholdOverrides);
         const fieldThresholdOverrides = new Map(this.fieldThresholdOverrides);
+        const rulesetTriageModeOverrides = new Map(this.triageModeOverrides);
+        const fieldTriageModeOverrides = new Map(this.fieldTriageModeOverrides);
         const nextRunOptions: BulkRunOptions = {
           ...this.runOptions,
           triageMode: this.triageMode,
@@ -2744,6 +2969,8 @@ export class BulkReviewModal extends Modal {
             excludePaths,
             thresholdOverrides,
             fieldThresholdOverrides,
+            rulesetTriageModeOverrides,
+            fieldTriageModeOverrides,
             remainingEstimate: this.result.remainingAfterCap,
           },
           () => {
@@ -2837,7 +3064,7 @@ export class BulkReviewModal extends Modal {
     const targetFieldKey = isFieldTarget ? this.selectedThresholdTarget.slice(7) : "";
     const targetRulesetId = isFieldTarget
       ? this.savedFieldThresholds.get(targetFieldKey)?.rulesetId ?? ""
-      : this.selectedThresholdTarget.slice(8);
+      : this.selectedThresholdTarget.slice(9);
     const fieldInfo = isFieldTarget
       ? this.savedFieldThresholds.get(targetFieldKey)
       : undefined;
@@ -2851,6 +3078,14 @@ export class BulkReviewModal extends Modal {
     const savedPct = Math.round(savedVal * 100);
     const currentPct = Math.round(currentVal * 100);
     const isModified = currentPct !== savedPct;
+    const activeTriageMode = fieldInfo
+      ? this.getEffectiveFieldTriageMode(targetFieldKey)
+      : this.getEffectiveRulesetTriageMode(targetRulesetId);
+    const isTriageModified = fieldInfo
+      ? this.isFieldTriageModeModified(targetFieldKey)
+      : this.isRulesetTriageModeModified(targetRulesetId);
+    const rulesetDefaultTriageMode =
+      this.getEffectiveRulesetTriageMode(targetRulesetId);
 
     const minPct = 50;
     const maxPct = 99;
@@ -2924,15 +3159,21 @@ export class BulkReviewModal extends Modal {
     for (const [fieldKey, info] of fieldEntries) {
       const ov = overviewByKey.get(fieldKey);
       const isSelected = this.selectedThresholdTarget === `field::${fieldKey}`;
-      const isMod = this.isFieldThresholdModified(fieldKey);
+      const isMod =
+        this.isFieldThresholdModified(fieldKey) ||
+        this.isFieldTriageModeModified(fieldKey);
+      const hasCustomFallback = this.isFieldTriageModeCustom(fieldKey);
       const prefix = multiRuleset ? `${info.rulesetId} · ` : "";
       const countText = ov ? ` · ${ov.writtenCount}/${ov.eligibleCount}` : "";
+      const fallbackTag = hasCustomFallback
+        ? ` · ${getTriageModeChipLabel(this.getEffectiveFieldTriageMode(fieldKey))}`
+        : "";
       const pill = pillsWrap.createEl("button", {
         cls: `decisions-target-pill${isSelected ? " is-selected" : isMod ? " is-modified" : ""}`,
-        text: `${prefix}${info.field}${countText}${isMod ? " •" : ""}`,
+        text: `${prefix}${info.field}${countText}${fallbackTag}${isMod ? " •" : ""}`,
         attr: {
           type: "button",
-          "aria-label": `Tune confidence threshold for ${info.field}`,
+          "aria-label": `Tune confidence threshold and fallback for ${info.field}`,
         },
       });
       pill.addEventListener("click", () => {
@@ -2946,15 +3187,16 @@ export class BulkReviewModal extends Modal {
       const rsOverride = this.thresholdOverrides.get(rsId);
       const rsSaved = this.savedThresholds.get(rsId) ?? 0.85;
       const isMod =
-        rsOverride !== undefined &&
-        Math.round(rsOverride * 100) !== Math.round(rsSaved * 100);
+        (rsOverride !== undefined &&
+          Math.round(rsOverride * 100) !== Math.round(rsSaved * 100)) ||
+        this.isRulesetTriageModeModified(rsId);
       const label = multiRuleset ? `${rsId} default` : "Ruleset default";
       const pill = pillsWrap.createEl("button", {
         cls: `decisions-target-pill${isSelected ? " is-selected" : isMod ? " is-modified" : ""}`,
         text: `${label}${isMod ? " •" : ""}`,
         attr: {
           type: "button",
-          "aria-label": `Tune default confidence threshold for ${rsId}`,
+          "aria-label": `Tune default confidence threshold and fallback for ${rsId}`,
         },
       });
       pill.addEventListener("click", () => {
@@ -2976,27 +3218,35 @@ export class BulkReviewModal extends Modal {
     );
     let scopeText = "";
     if (fieldInfo) {
+      const fallbackPhrase = this.isFieldTriageModeCustom(targetFieldKey)
+        ? `Custom fallback for ${fieldInfo.field} only (${getTriageModeShortLabel(activeTriageMode)}).`
+        : `Inherits ruleset default fallback (${getTriageModeShortLabel(rulesetDefaultTriageMode)}).`;
       if (fieldInfo.hasCustomThreshold) {
-        scopeText = `Custom threshold for ${fieldInfo.field} only — overrides the ${savedDefaultPct}% ruleset default.`;
+        scopeText = `Custom threshold for ${fieldInfo.field} only — overrides the ${savedDefaultPct}% ruleset default. ${fallbackPhrase}`;
       } else {
-        scopeText = `Currently uses the ${savedDefaultPct}% ruleset default. Dragging here gives ${fieldInfo.field} its own custom threshold.`;
+        scopeText = `Uses the ${savedDefaultPct}% ruleset default threshold. ${fallbackPhrase}`;
       }
     } else {
       const inheritedNames = fieldEntries
         .filter(
-          ([, info]) =>
-            info.rulesetId === targetRulesetId && !info.hasCustomThreshold
+          ([fieldKey, info]) =>
+            info.rulesetId === targetRulesetId &&
+            !this.isFieldTriageModeCustom(fieldKey)
         )
         .map(([, info]) => info.field);
       const customNames = fieldEntries
         .filter(
-          ([, info]) =>
-            info.rulesetId === targetRulesetId && info.hasCustomThreshold
+          ([fieldKey, info]) =>
+            info.rulesetId === targetRulesetId &&
+            this.isFieldTriageModeCustom(fieldKey)
         )
         .map(([, info]) => info.field);
-      scopeText = `Applies to properties without their own threshold (${inheritedNames.join(", ")}).`;
+      scopeText =
+        inheritedNames.length > 0
+          ? `Default threshold and fallback for fields inheriting defaults (${inheritedNames.join(", ")}).`
+          : "All fields currently define custom fallback overrides.";
       if (customNames.length > 0) {
-        scopeText += ` Custom ones (${customNames.join(", ")}) stay separate.`;
+        scopeText += ` Custom fallback overrides (${customNames.join(", ")}) stay separate.`;
       }
     }
     const targetDesc = fieldInfo
@@ -3034,9 +3284,9 @@ export class BulkReviewModal extends Modal {
     }
 
     const leftCutoffLabel =
-      this.triageMode === "write_flags"
+      activeTriageMode === "write_flags"
         ? "← Flagged for review"
-        : this.triageMode === "apply_best_guess"
+        : activeTriageMode === "apply_best_guess"
           ? "← Best guess written"
           : "← Left blank";
     const rightCutoffLabel = "Will be written →";
@@ -3086,9 +3336,9 @@ export class BulkReviewModal extends Modal {
     };
 
     const shadeKindCls =
-      this.triageMode === "write_flags"
+      activeTriageMode === "write_flags"
         ? " is-triage"
-        : this.triageMode === "apply_best_guess"
+        : activeTriageMode === "apply_best_guess"
           ? " is-guess"
           : "";
 
@@ -3238,11 +3488,11 @@ export class BulkReviewModal extends Modal {
           btn.addClass("is-above");
           btn.style.background = color;
           btn.style.borderColor = color;
-        } else if (this.triageMode === "write_flags") {
+        } else if (activeTriageMode === "write_flags") {
           btn.addClass("is-below-triage");
           btn.style.background = "var(--background-primary)";
           btn.style.borderColor = "var(--color-orange)";
-        } else if (this.triageMode === "apply_best_guess" || point.isPromotedGuess) {
+        } else if (activeTriageMode === "apply_best_guess" || point.isPromotedGuess) {
           btn.addClass("is-below-guess");
           btn.style.background = `color-mix(in srgb, ${color} 42%, var(--background-primary))`;
           btn.style.borderColor = color;
@@ -3375,7 +3625,7 @@ export class BulkReviewModal extends Modal {
           const active = points.filter(
             (p) =>
               p.rawConf >= thr ||
-              this.triageMode === "apply_best_guess" ||
+              activeTriageMode === "apply_best_guess" ||
               p.isPromotedGuess
           ).length;
           el.setText(`${active}/${points.length}`);
@@ -3478,9 +3728,9 @@ export class BulkReviewModal extends Modal {
               const seg = stackEl.createDiv({ cls: "decisions-hist-seg is-below" });
               seg.style.height = `${(below / items.length) * 100}%`;
               seg.style.background =
-                this.triageMode === "write_flags"
+                activeTriageMode === "write_flags"
                   ? "var(--color-orange)"
-                  : this.triageMode === "apply_best_guess"
+                  : activeTriageMode === "apply_best_guess"
                     ? "var(--interactive-accent)"
                     : "var(--text-muted)";
             }
@@ -3502,7 +3752,7 @@ export class BulkReviewModal extends Modal {
               seg.style.height = `${(below / items.length) * 100}%`;
               seg.style.background = color;
               seg.style.opacity =
-                this.triageMode === "apply_best_guess" ? "0.62" : "0.3";
+                activeTriageMode === "apply_best_guess" ? "0.62" : "0.3";
             }
             if (above > 0) {
               const seg = stackEl.createDiv({ cls: "decisions-hist-seg" });
@@ -3557,19 +3807,21 @@ export class BulkReviewModal extends Modal {
       axisCaption.createSpan({ text: "More confident →" });
     }
 
-    // Action row when threshold differs from saved: Reset (far left) · Delta summary · Save X% to ruleset (far right)
-    if (isModified) {
+    // Action row when threshold or fallback differs from saved: Reset · Delta/summary · Save to ruleset
+    if (isModified || isTriageModified) {
       const actionRow = histCard.createDiv({ cls: "decisions-hist-actions" });
       const resetBtn = actionRow.createEl("button", {
-        text: "Reset",
+        text: fieldInfo ? `Reset ${fieldInfo.field}` : "Reset default",
         cls: "decisions-btn-ghost",
         attr: { type: "button" },
       });
       resetBtn.addEventListener("click", () => {
         if (fieldInfo) {
           this.fieldThresholdOverrides.delete(targetFieldKey);
+          this.fieldTriageModeOverrides.delete(targetFieldKey);
         } else {
           this.thresholdOverrides.delete(targetRulesetId);
+          this.triageModeOverrides.delete(targetRulesetId);
         }
         this.page = 0;
         this.render();
@@ -3577,27 +3829,64 @@ export class BulkReviewModal extends Modal {
 
       const deltaWrap = actionRow.createDiv({ cls: "decisions-delta-summary" });
       deltaElRef.el = deltaWrap;
-      updateDeltaText(currentPct);
+      if (isModified) {
+        updateDeltaText(currentPct);
+      } else if (fieldInfo) {
+        const overrideVal = this.getFieldTriageOverrideValue(targetFieldKey);
+        deltaWrap.createSpan({
+          cls: "decisions-delta-verb",
+          text:
+            overrideVal === "inherit"
+              ? `Resetting ${fieldInfo.field} fallback to ruleset default`
+              : `Custom fallback for ${fieldInfo.field}: ${getTriageModeShortLabel(overrideVal)}`,
+        });
+      } else {
+        deltaWrap.createSpan({
+          cls: "decisions-delta-verb",
+          text: `Default fallback: ${getTriageModeShortLabel(activeTriageMode)}`,
+        });
+      }
 
+      const saveLabel =
+        isModified && !isTriageModified
+          ? `Save ${currentPct}% to ruleset`
+          : "Save to ruleset";
       const saveBtn = actionRow.createEl("button", {
-        text: `Save ${currentPct}% to ruleset`,
+        text: saveLabel,
         cls: "mod-cta",
         attr: { type: "button" },
       });
       saveBtn.addEventListener("click", async () => {
         saveBtn.disabled = true;
-        const ok = await this.saveThresholdChange(
-          targetRulesetId,
-          currentPct / 100,
-          fieldInfo ? "field" : "ruleset",
-          fieldInfo ? targetFieldKey : targetRulesetId,
-          fieldInfo
-            ? {
-                name: fieldInfo.field,
-                key: "threshold",
-              }
-            : undefined
-        );
+        let ok = true;
+        if (isModified) {
+          ok =
+            (await this.saveThresholdChange(
+              targetRulesetId,
+              currentPct / 100,
+              fieldInfo ? "field" : "ruleset",
+              fieldInfo ? targetFieldKey : targetRulesetId,
+              fieldInfo
+                ? {
+                    name: fieldInfo.field,
+                    key: "threshold",
+                  }
+                : undefined
+            )) && ok;
+        }
+        if (isTriageModified) {
+          const nextMode = fieldInfo
+            ? this.fieldTriageModeOverrides.get(targetFieldKey) ?? null
+            : this.triageModeOverrides.get(targetRulesetId) ?? null;
+          ok =
+            (await this.saveTriageModeChange(
+              targetRulesetId,
+              nextMode,
+              fieldInfo ? "field" : "ruleset",
+              fieldInfo ? targetFieldKey : targetRulesetId,
+              fieldInfo ? fieldInfo.field : undefined
+            )) && ok;
+        }
         if (ok) {
           this.render();
         } else {
@@ -3606,36 +3895,96 @@ export class BulkReviewModal extends Modal {
       });
     }
 
-    // Uncertain fields row inside Step 1 directly below the chart
+    // Per-field or ruleset-default fallback row inside Step 1 directly below the chart
     const triageRow = section.createDiv({ cls: "decisions-triage-inline-row" });
     const triageLabelWrap = triageRow.createDiv({ cls: "decisions-triage-label-wrap" });
     const triageLabelEl = triageLabelWrap.createEl("label", {
-      text: "Uncertain fields",
       attr: { for: "decisions-bulk-triage-select" },
     });
     triageLabelEl.addClass("decisions-triage-label");
-    triageLabelWrap.createSpan({
-      cls: "decisions-preview-meta",
-      text: getTriageModeDesc(this.triageMode),
-    });
+    if (fieldInfo) {
+      triageLabelEl.appendText("Fallback for ");
+      triageLabelEl.createEl("code", { text: fieldInfo.field });
+      triageLabelEl.appendText(" (below threshold)");
+      const overrideVal = this.getFieldTriageOverrideValue(targetFieldKey);
+      triageLabelWrap.createSpan({
+        cls: "decisions-preview-meta",
+        text:
+          overrideVal === "inherit"
+            ? `Inherits ruleset default: ${getTriageModeDesc(rulesetDefaultTriageMode)}`
+            : `Custom for ${fieldInfo.field} only: ${getTriageModeDesc(overrideVal)}`,
+      });
+    } else {
+      triageLabelEl.setText("Default fallback (below threshold)");
+      triageLabelWrap.createSpan({
+        cls: "decisions-preview-meta",
+        text: getTriageModeDesc(activeTriageMode),
+      });
+    }
     const triageSelect = triageRow.createEl("select", {
       cls: "dropdown decisions-triage-select",
       attr: { id: "decisions-bulk-triage-select" },
     });
-    for (const optDef of TRIAGE_MODE_OPTIONS) {
-      const opt = triageSelect.createEl("option", {
-        value: optDef.value,
-        text: optDef.label,
+    if (fieldInfo) {
+      const currentOverride = this.getFieldTriageOverrideValue(targetFieldKey);
+      const inheritOpt = triageSelect.createEl("option", {
+        value: "inherit",
+        text: `Use ruleset default (${getTriageModeShortLabel(rulesetDefaultTriageMode)})`,
       });
-      if (optDef.value === this.triageMode) {
-        opt.selected = true;
+      if (currentOverride === "inherit") {
+        inheritOpt.selected = true;
       }
+      for (const optDef of TRIAGE_MODE_OPTIONS) {
+        const opt = triageSelect.createEl("option", {
+          value: optDef.value,
+          text: optDef.shortLabel,
+        });
+        if (optDef.value === currentOverride) {
+          opt.selected = true;
+        }
+      }
+      triageSelect.addEventListener("change", () => {
+        const selected = triageSelect.value;
+        const saved = this.savedFieldTriageModes.get(targetFieldKey);
+        if (selected === "inherit") {
+          if (saved === undefined) {
+            this.fieldTriageModeOverrides.delete(targetFieldKey);
+          } else {
+            this.fieldTriageModeOverrides.set(targetFieldKey, null);
+          }
+        } else {
+          const nextMode = selected as TriageMode;
+          if (saved === nextMode) {
+            this.fieldTriageModeOverrides.delete(targetFieldKey);
+          } else {
+            this.fieldTriageModeOverrides.set(targetFieldKey, nextMode);
+          }
+        }
+        this.page = 0;
+        this.render();
+      });
+    } else {
+      for (const optDef of TRIAGE_MODE_OPTIONS) {
+        const opt = triageSelect.createEl("option", {
+          value: optDef.value,
+          text: optDef.shortLabel,
+        });
+        if (optDef.value === activeTriageMode) {
+          opt.selected = true;
+        }
+      }
+      triageSelect.addEventListener("change", () => {
+        const nextMode = triageSelect.value as TriageMode;
+        const saved = this.savedTriageModes.get(targetRulesetId) ?? this.triageMode;
+        if (nextMode === saved) {
+          this.triageModeOverrides.delete(targetRulesetId);
+        } else {
+          this.triageModeOverrides.set(targetRulesetId, nextMode);
+        }
+        this.page = 0;
+        this.render();
+      });
     }
-    triageSelect.addEventListener("change", () => {
-      this.triageMode = triageSelect.value as TriageMode;
-      this.page = 0;
-      this.render();
-    });
   }
 
   private renderStep2OverviewSection(
@@ -3701,7 +4050,7 @@ export class BulkReviewModal extends Modal {
         }
       });
 
-      // Column 1: Property + min X% pill + default/custom/risk role
+      // Column 1: Property + min X% pill + effective fallback badge
       const propCol = row.createDiv({ cls: "decisions-overview-col-prop" });
       const propLeft = propCol.createDiv({ cls: "decisions-dist-card-title-group" });
       propLeft.createEl("code", {
@@ -3714,9 +4063,15 @@ export class BulkReviewModal extends Modal {
           text: `min ${effPct}%`,
         });
       }
+      const rowTriageMode = this.getEffectiveFieldTriageMode(fieldKey);
+      const rowHasCustomFallback = this.isFieldTriageModeCustom(fieldKey);
       propCol.createSpan({
-        cls: "decisions-overview-role",
-        text: ov.hasCustomThreshold ? "custom" : "default",
+        cls: rowHasCustomFallback
+          ? `decisions-overview-fallback-badge ${getTriageModeBadgeClass(rowTriageMode)}`
+          : "decisions-overview-fallback-badge is-inherited",
+        text: rowHasCustomFallback
+          ? getTriageModeChipLabel(rowTriageMode)
+          : `default (${getTriageModeChipLabel(rowTriageMode)})`,
       });
 
       // Column 2: Notes filled (0–100% coverage bar)
@@ -3747,7 +4102,7 @@ export class BulkReviewModal extends Modal {
         noteParts.push(`${ov.bestGuessCount} best guess`);
       } else if (ov.belowCount > 0) {
         noteParts.push(
-          this.triageMode === "write_flags" && ov.flaggedCount > 0
+          rowTriageMode === "write_flags" && ov.flaggedCount > 0
             ? `${ov.flaggedCount} flagged`
             : `${ov.belowCount} skipped`
         );
@@ -3893,7 +4248,7 @@ export class BulkReviewModal extends Modal {
         }
 
         const guessSelectable =
-          this.triageMode !== "apply_best_guess" &&
+          this.getEffectiveFieldTriageMode(fieldKey) !== "apply_best_guess" &&
           isGuessSelectableEvaluation(regEv);
         if (guessSelectable) {
           const cbLabel = evalRow.createEl("label", {
