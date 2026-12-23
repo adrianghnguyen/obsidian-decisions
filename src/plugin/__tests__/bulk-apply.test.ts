@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { TFile, type App } from "obsidian";
+import { type DecisionsRetryOptions } from "../../core/decisions-client";
 import { formatStateStamp, hashBody, hashRuleset } from "../../core/state";
 import type { DecisionsConfig } from "../../core/types";
 import { DecisionsRunner } from "../runner";
@@ -26,7 +27,8 @@ function makeFile(path: string, mtime = 1_000): TFile {
 }
 
 function makeHarness(
-  files: Array<{ file: TFile; frontmatter?: Record<string, unknown>; content?: string }>
+  files: Array<{ file: TFile; frontmatter?: Record<string, unknown>; content?: string }>,
+  retry?: DecisionsRetryOptions
 ) {
   const fileMap = new Map(files.map((f) => [f.file.path, f]));
   const writtenFrontmatters = new Map<string, Record<string, unknown>>();
@@ -73,7 +75,7 @@ function makeHarness(
     debugMode: false,
   };
 
-  const runner = new DecisionsRunner(app, () => settings);
+  const runner = new DecisionsRunner(app, () => settings, retry ? { retry } : undefined);
   return { runner, app, cachedRead, processFrontMatter, writtenFrontmatters };
 }
 
@@ -439,5 +441,217 @@ describe("DecisionsRunner rule-hash states & includeRuleChanged", () => {
     expect((await runner.getActiveFileRulesetStatusesAsync(fOk, baseConfig))[0].activeState).toBe("up_to_date");
     expect((await runner.getActiveFileRulesetStatusesAsync(fNote, baseConfig))[0].activeState).toBe("note_changed");
     expect((await runner.getActiveFileRulesetStatusesAsync(fRule, baseConfig))[0].activeState).toBe("rule_changed");
+  });
+});
+
+describe("DecisionsRunner graceful failure & early-stop", () => {
+  const fastRetry: DecisionsRetryOptions = {
+    maxRetries: 2,
+    baseDelayMs: 0,
+    maxDelayMs: 0,
+    sleep: async () => {},
+    random: () => 0,
+  };
+
+  const baseConfig: DecisionsConfig = {
+    rulesets: {
+      demo: {
+        glob: "Notes/**/*.md",
+        version: 1,
+        auto_apply_threshold: 0.8,
+        fields: {
+          flag: {
+            type: "noul",
+            instructions: "Check?",
+            write_mode: "fill_if_empty",
+          },
+        },
+      },
+    },
+  };
+
+  const okRes = {
+    status: 200,
+    text: JSON.stringify({
+      answers: { flag: { type: "noul", noul: 0.9, confidence: 0.9 } },
+    }),
+  };
+
+  beforeEach(() => {
+    mockTransport.mockReset();
+  });
+
+  it("stops runBulkDryRun immediately on 401/403 auth error and preserves prior notes", async () => {
+    const files = [1, 2, 3, 4, 5].map((n) => makeFile(`Notes/${n}.md`));
+    const { runner } = makeHarness(files.map((file) => ({ file })), fastRetry);
+
+    mockTransport
+      .mockResolvedValueOnce(okRes)
+      .mockResolvedValueOnce(okRes)
+      .mockResolvedValueOnce({
+        status: 403,
+        text: JSON.stringify({ error: { message: "API key invalid" } }),
+      });
+
+    const result = await runner.runBulkDryRun({ config: baseConfig });
+
+    expect(result.items.map((i) => i.path)).toEqual(["Notes/1.md", "Notes/2.md"]);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0].path).toBe("Notes/3.md");
+    expect(result.stoppedReason?.kind).toBe("auth");
+    expect(mockTransport).toHaveBeenCalledTimes(3);
+  });
+
+  it("stops runBulkApply immediately on 429 daily quota exhaustion and preserves prior writes", async () => {
+    const files = [1, 2, 3, 4, 5].map((n) => makeFile(`Notes/${n}.md`));
+    const { runner, writtenFrontmatters } = makeHarness(
+      files.map((file) => ({ file })),
+      fastRetry
+    );
+
+    mockTransport
+      .mockResolvedValueOnce(okRes)
+      .mockResolvedValueOnce(okRes)
+      .mockResolvedValueOnce({
+        status: 429,
+        text: JSON.stringify({
+          error: {
+            message: "Quota exhausted",
+            details: [
+              {
+                "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                violations: [{ quotaId: "RequestsPerDayPerProjectPerModel" }],
+              },
+            ],
+          },
+        }),
+      });
+
+    const summary = await runner.runBulkApply({ config: baseConfig });
+
+    expect(summary.applied).toBe(2);
+    expect(summary.stoppedReason?.kind).toBe("quota_exhausted");
+    expect(writtenFrontmatters.get("Notes/1.md")?.flag).toBe(true);
+    expect(writtenFrontmatters.get("Notes/2.md")?.flag).toBe(true);
+    expect(writtenFrontmatters.get("Notes/3.md")?.flag).toBeUndefined();
+    expect(mockTransport).toHaveBeenCalledTimes(3);
+  });
+
+  it("recovers from transient 429/503 retries with zero errors and emits onRetry", async () => {
+    const files = [1, 2].map((n) => makeFile(`Notes/${n}.md`));
+    const { runner } = makeHarness(files.map((file) => ({ file })), fastRetry);
+    const onRetry = vi.fn();
+
+    mockTransport
+      .mockResolvedValueOnce({
+        status: 429,
+        text: JSON.stringify({ error: { message: "RPM hit" } }),
+      })
+      .mockResolvedValueOnce(okRes)
+      .mockResolvedValueOnce({
+        status: 503,
+        text: JSON.stringify({ error: { message: "Overloaded" } }),
+      })
+      .mockResolvedValueOnce(okRes);
+
+    const result = await runner.runBulkDryRun({ config: baseConfig, onRetry });
+
+    expect(result.items).toHaveLength(2);
+    expect(result.errors).toHaveLength(0);
+    expect(result.stoppedReason).toBeUndefined();
+    expect(onRetry).toHaveBeenCalledTimes(2);
+    expect(onRetry.mock.calls[0][0].path).toBe("Notes/1.md");
+    expect(onRetry.mock.calls[1][0].path).toBe("Notes/2.md");
+  });
+
+  it("trips circuit breaker after 2 consecutive retry-exhausted transient failures", async () => {
+    const files = [1, 2, 3, 4, 5].map((n) => makeFile(`Notes/${n}.md`));
+    const { runner } = makeHarness(files.map((file) => ({ file })), fastRetry);
+
+    // Note 1 succeeds; notes 2 and 3 exhaust all 3 attempts each (503) -> stops before 4 and 5
+    mockTransport.mockResolvedValueOnce(okRes).mockResolvedValue({
+      status: 503,
+      text: JSON.stringify({ error: { message: "Down" } }),
+    });
+
+    const result = await runner.runBulkDryRun({ config: baseConfig });
+
+    expect(result.items.map((i) => i.path)).toEqual(["Notes/1.md"]);
+    expect(result.errors).toHaveLength(2);
+    expect(result.stoppedReason?.kind).toBe("transient");
+    expect(mockTransport).toHaveBeenCalledTimes(1 + 3 + 3);
+  });
+
+  it("resets consecutive failure counter on an intervening success", async () => {
+    const files = [1, 2, 3, 4].map((n) => makeFile(`Notes/${n}.md`));
+    const { runner } = makeHarness(files.map((file) => ({ file })), fastRetry);
+    const err503 = {
+      status: 503,
+      text: JSON.stringify({ error: { message: "Blip" } }),
+    };
+
+    mockTransport
+      .mockResolvedValueOnce(err503)
+      .mockResolvedValueOnce(err503)
+      .mockResolvedValueOnce(err503)
+      .mockResolvedValueOnce(okRes) // resets counter
+      .mockResolvedValueOnce(err503)
+      .mockResolvedValueOnce(err503)
+      .mockResolvedValueOnce(err503)
+      .mockResolvedValueOnce(okRes);
+
+    const result = await runner.runBulkDryRun({ config: baseConfig });
+
+    expect(result.items.map((i) => i.path)).toEqual(["Notes/2.md", "Notes/4.md"]);
+    expect(result.errors).toHaveLength(2);
+    expect(result.stoppedReason).toBeUndefined();
+  });
+
+  it("continues remaining notes after a single 400 invalid_request error", async () => {
+    const files = [1, 2, 3].map((n) => makeFile(`Notes/${n}.md`));
+    const { runner } = makeHarness(files.map((file) => ({ file })), fastRetry);
+
+    mockTransport
+      .mockResolvedValueOnce(okRes)
+      .mockResolvedValueOnce({
+        status: 400,
+        text: JSON.stringify({ error: { message: "Input too large" } }),
+      })
+      .mockResolvedValueOnce(okRes);
+
+    const summary = await runner.runBulkApply({ config: baseConfig });
+
+    expect(summary.applied).toBe(2);
+    expect(summary.errors).toHaveLength(1);
+    expect(summary.errors[0].path).toBe("Notes/2.md");
+    expect(summary.stoppedReason).toBeUndefined();
+  });
+
+  it("treats abort during retry backoff as cancelled with zero bogus file errors", async () => {
+    const files = [1, 2].map((n) => makeFile(`Notes/${n}.md`));
+    const controller = new AbortController();
+    const { runner } = makeHarness(files.map((file) => ({ file })), {
+      maxRetries: 3,
+      baseDelayMs: 5000,
+      maxDelayMs: 5000,
+      random: () => 0,
+    });
+
+    mockTransport.mockResolvedValueOnce({
+      status: 429,
+      text: JSON.stringify({ error: { message: "RPM" } }),
+    });
+
+    const result = await runner.runBulkDryRun({
+      config: baseConfig,
+      signal: controller.signal,
+      onRetry: () => {
+        setTimeout(() => controller.abort(), 10);
+      },
+    });
+
+    expect(result.cancelled).toBe(true);
+    expect(result.errors).toHaveLength(0);
+    expect(result.stoppedReason).toBeUndefined();
   });
 });

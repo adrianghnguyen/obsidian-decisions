@@ -622,6 +622,7 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
               skippedOptOut: dryRunResult.skippedOptOut,
               skippedFiltered: dryRunResult.skippedFiltered,
               skippedUpToDate: dryRunResult.skippedUpToDate,
+              stoppedReason: dryRunResult.stoppedReason ?? null,
               errors: dryRunResult.errors,
               items: itemSummaries,
             },
@@ -635,6 +636,9 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
           message,
           `Summary: ${bulkStats.totalFiles} evaluated · ${bulkStats.filesToModify} to update · ${bulkStats.totalFieldUpdates} field writes · ${bulkStats.totalTagsToAdd} tags · ${bulkStats.filesWithTriage} triage · ${dryRunResult.errors.length} errors`,
         ];
+        if (dryRunResult.stoppedReason) {
+          lines.push(`Stopped early: ${dryRunResult.stoppedReason.message}`);
+        }
         if (dryRunResult.remainingAfterCap > 0) {
           lines.push(`Remaining pending after cap: ${dryRunResult.remainingAfterCap}`);
         }
@@ -667,6 +671,7 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
             skippedOptOut: dryRunResult.skippedOptOut,
             skippedFiltered: dryRunResult.skippedFiltered,
             skippedUpToDate: dryRunResult.skippedUpToDate,
+            stoppedReason: dryRunResult.stoppedReason ?? null,
             errors: dryRunResult.errors,
             items: itemSummaries,
           },
@@ -679,6 +684,9 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
         `Bulk apply complete: ruleset=${rulesetId} (existing=${existingMode}, limit=${limit === 0 ? "uncapped" : limit})`,
         `Applied ${applySummary.applied} note(s), skipped ${applySummary.skippedStale.length} stale, ${applySummary.errors.length} apply error(s), ${dryRunResult.errors.length} evaluation error(s).`,
       ];
+      if (dryRunResult.stoppedReason) {
+        lines.push(`Stopped early: ${dryRunResult.stoppedReason.message}`);
+      }
       if (dryRunResult.remainingAfterCap > 0) {
         lines.push(`Remaining pending after cap: ${dryRunResult.remainingAfterCap}`);
       }

@@ -2409,3 +2409,13 @@
   cursor: pointer;
   user-select: none;
 }
+
+.decisions-retry-status {
+  color: var(--text-warning);
+  font-size: var(--font-ui-small);
+  margin-top: 6px;
+}
+
+.decisions-retry-status:empty {
+  display: none;
+}

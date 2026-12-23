@@ -13,6 +13,7 @@ export function createObsidianTransport(): HttpTransport {
     return {
       status: response.status,
       text: response.text,
+      headers: response.headers,
     };
   };
 }

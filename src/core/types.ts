@@ -188,6 +188,7 @@ export interface HttpRequest {
 export interface HttpResponse {
   status: number;
   text: string;
+  headers?: Record<string, string>;
 }
 
 export type HttpTransport = (request: HttpRequest) => Promise<HttpResponse>;
