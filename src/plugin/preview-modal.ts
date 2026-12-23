@@ -18,6 +18,7 @@ import type {
   FieldEvaluation,
   TriageMode,
 } from "../core/types";
+import { renderDescriptionHint } from "./description-tooltip";
 import type { FileEvaluationResult } from "./runner";
 
 function getBadgeInfo(ev: FieldEvaluation): {
@@ -419,6 +420,7 @@ export class DecisionsPreviewModal extends Modal {
       const header = section.createDiv({ cls: "decisions-single-ruleset-header" });
       const titleGroup = header.createDiv({ cls: "decisions-preview-title-group" });
       titleGroup.createEl("h3", { text: plan.rulesetId });
+      renderDescriptionHint(titleGroup, plan.description);
       const tokens =
         plan.usageMetadata?.totalTokenCount ?? plan.usageMetadata?.promptTokenCount;
       if (typeof tokens === "number") {
@@ -577,6 +579,7 @@ export class DecisionsPreviewModal extends Modal {
 
           const propCell = row.createDiv({ cls: "decisions-single-prop-name" });
           propCell.createEl("code", { text: ev.field });
+          renderDescriptionHint(propCell, ev.description);
 
           const overwriteSelectable = isOverwriteEligibleEvaluation(
             rawEv,

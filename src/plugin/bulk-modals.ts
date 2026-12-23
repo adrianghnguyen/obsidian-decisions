@@ -38,6 +38,7 @@ import type {
   DecisionsRunner,
   DryRunFileItem,
 } from "./runner";
+import { renderDescriptionHint } from "./description-tooltip";
 
 const PAGE_SIZE = 50;
 const UNCAPPED_WARNING_THRESHOLD = 200;
@@ -657,7 +658,7 @@ export class BulkRunConfigModal extends Modal {
       });
     }
 
-    new Setting(bodyEl)
+    const rulesetSetting = new Setting(bodyEl)
       .setName("Ruleset")
       .setDesc("Check notes using one ruleset or all rulesets.")
       .addDropdown((dropdown) => {
@@ -685,11 +686,21 @@ export class BulkRunConfigModal extends Modal {
         });
       });
 
+    if (this.selectedRulesetId) {
+      const selectedRs = this.config.rulesets[this.selectedRulesetId];
+      if (selectedRs?.description) {
+        rulesetSetting.descEl.createDiv({
+          cls: "decisions-rule-desc-line",
+          text: selectedRs.description,
+        });
+      }
+    }
+
     if (this.selectedRulesetId && !this.includePrerequisite) {
       const ruleset = this.config.rulesets[this.selectedRulesetId];
       const fieldNames = Object.keys(ruleset?.fields ?? {});
       if (fieldNames.length > 0) {
-        new Setting(bodyEl)
+        const fieldSetting = new Setting(bodyEl)
           .setName("Single property (optional)")
           .setDesc(
             "Only check one property instead of every property in the ruleset."
@@ -704,6 +715,15 @@ export class BulkRunConfigModal extends Modal {
               this.render();
             });
           });
+        if (this.selectedField) {
+          const selectedFieldDesc = ruleset?.fields?.[this.selectedField]?.description;
+          if (selectedFieldDesc) {
+            fieldSetting.descEl.createDiv({
+              cls: "decisions-rule-desc-line",
+              text: selectedFieldDesc,
+            });
+          }
+        }
       }
     }
 
@@ -3019,7 +3039,12 @@ export class BulkReviewModal extends Modal {
         scopeText += ` Custom ones (${customNames.join(", ")}) stay separate.`;
       }
     }
-    section.createDiv({ cls: "decisions-scope-hint", text: scopeText });
+    const targetDesc = fieldInfo
+      ? this.config.rulesets[targetRulesetId]?.fields?.[fieldInfo.field]?.description
+      : this.config.rulesets[targetRulesetId]?.description;
+    const scopeHintEl = section.createDiv({ cls: "decisions-scope-hint" });
+    scopeHintEl.createSpan({ text: scopeText });
+    renderDescriptionHint(scopeHintEl, targetDesc);
 
     // Plot card
     const histCard = section.createDiv({ cls: "decisions-hist-card" });
@@ -3763,6 +3788,7 @@ export class BulkReviewModal extends Modal {
       propLeft.createEl("code", {
         text: multiRuleset ? `${ov.rulesetId} · ${ov.field}` : ov.field,
       });
+      renderDescriptionHint(propLeft, ov.description);
       if (info) {
         propLeft.createSpan({
           cls: `decisions-min-pill${isMod ? " is-modified" : isSelected ? " is-selected" : ""}`,
@@ -3943,6 +3969,7 @@ export class BulkReviewModal extends Modal {
         const itemWrap = evalList.createDiv({ cls: "decisions-pane-eval-item" });
         const evalRow = itemWrap.createDiv({ cls: "decisions-pane-eval-row-inner" });
         evalRow.createEl("code", { text: ev.field });
+        renderDescriptionHint(evalRow, ev.description);
         let valueText = formatFieldChangeLabel(ev);
         if (ev.status === "triage" && !ev.appliedBestGuess) {
           valueText = `${valueText} (not written)`;
@@ -4265,6 +4292,7 @@ export class BulkReviewModal extends Modal {
             this.render();
           });
           label.createEl("code", { text: ev.field });
+          renderDescriptionHint(label, ev.description);
           label.createSpan({
             text: `: ${formatFieldChangeLabel(ev, { overwriteSelectable: true })}`,
           });

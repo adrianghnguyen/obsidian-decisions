@@ -75,9 +75,15 @@ export async function hashRuleset(
   ruleset: RulesetConfig,
   model?: string
 ): Promise<string> {
+  const semanticFields: Record<string, Record<string, unknown>> = {};
+  for (const [fieldName, rule] of Object.entries(ruleset.fields ?? {})) {
+    const { description: _desc, ...rest } = rule;
+    semanticFields[fieldName] = rest;
+  }
+  const { description: _tagDesc, ...semanticTagRules } = ruleset.tag_rules ?? {};
   const semanticPayload = {
-    fields: ruleset.fields ?? {},
-    tag_rules: ruleset.tag_rules ?? {},
+    fields: semanticFields,
+    tag_rules: ruleset.tag_rules ? semanticTagRules : {},
     auto_apply_threshold: ruleset.auto_apply_threshold,
     triage_mode: ruleset.triage_mode,
     model,

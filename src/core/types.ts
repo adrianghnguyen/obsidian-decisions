@@ -36,6 +36,7 @@ export interface NoulFieldCriteria {
 
 export interface NoulFieldRule {
   type: "noul";
+  description?: string;
   instructions: string;
   write_mode?: WriteMode;
   threshold?: number;
@@ -45,6 +46,7 @@ export interface NoulFieldRule {
 
 export interface ChoiceFieldRule {
   type: "choice";
+  description?: string;
   instructions: string;
   criteria: Record<string, string>;
   write_mode?: WriteMode;
@@ -53,6 +55,7 @@ export interface ChoiceFieldRule {
 
 export interface ScoreFieldRule {
   type: "score";
+  description?: string;
   instructions: string;
   criteria: string[];
   write_mode?: WriteMode;
@@ -62,6 +65,7 @@ export interface ScoreFieldRule {
 export type FieldRule = NoulFieldRule | ChoiceFieldRule | ScoreFieldRule;
 
 export interface TagRulesConfig {
+  description?: string;
   threshold?: number;
   write_mode?: "append_tags";
   candidates: Record<string, string>;
@@ -92,6 +96,7 @@ export interface FilterOperatorCondition {
 export type FilterClause = Record<string, FilterOperatorCondition>;
 
 export interface RulesetConfig {
+  description?: string;
   glob: string;
   exclude?: string[];
   where?: FilterClause;
@@ -204,6 +209,7 @@ export type FieldEvaluationStatus =
 export interface FieldEvaluation {
   field: string;
   type: FieldRule["type"];
+  description?: string;
   status: FieldEvaluationStatus;
   writeMode?: WriteMode;
   isFlagAbove?: boolean;
@@ -230,6 +236,7 @@ export interface TagEvaluation {
 
 export interface EvaluationPlan {
   rulesetId: string;
+  description?: string;
   version: number;
   bodyHash?: string;
   stateStamp: string;
