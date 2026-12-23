@@ -795,4 +795,27 @@ describe("diff helpers", () => {
       },
     ]);
   });
+
+  it("propagates field descriptions into BulkFieldOverview", () => {
+    const plan = makePlan({
+      rulesetId: "daily",
+      fieldPatches: { mood: 6 },
+      fieldEvaluations: [
+        {
+          field: "mood",
+          type: "score",
+          description: "Overall emotional tone from 1 to 10.",
+          status: "apply",
+          writeMode: "fill_if_empty",
+          proposedValue: 6,
+          wouldChange: true,
+          meetsThreshold: true,
+          probabilityOrConfidence: 0.9,
+          thresholdUsed: 0.85,
+        },
+      ],
+    });
+    const [overview] = summarizeBulkFieldOverviews([{ plans: [plan] }]);
+    expect(overview.description).toBe("Overall emotional tone from 1 to 10.");
+  });
 });

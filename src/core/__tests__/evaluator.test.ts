@@ -404,4 +404,45 @@ describe("evaluator", () => {
     expect(plan.tagsToAdd).toEqual([]);
     expect(plan.nextDecisionsState).toBeUndefined();
   });
+
+  it("propagates description to plan/field evaluations without sending it to the API", () => {
+    const rulesetWithDesc: RulesetConfig = {
+      ...sampleRuleset,
+      description: "Classifies daily journal notes.",
+      fields: {
+        meditation: {
+          type: "noul",
+          description: "Did I meditate today?",
+          instructions: "Did the author meditate?",
+        },
+        missing_field: {
+          type: "noul",
+          description: "Shown even when answer is missing.",
+          instructions: "Is something missing?",
+        },
+      },
+      tag_rules: undefined,
+    };
+    const { questions, tagKeyMap } = buildQuestionsForRuleset(rulesetWithDesc);
+    expect("description" in questions.meditation).toBe(false);
+    expect("description" in questions.missing_field).toBe(false);
+
+    const plan = evaluateRulesetResponse({
+      rulesetId: "daily-notes",
+      ruleset: rulesetWithDesc,
+      frontmatter: {},
+      response: {
+        answers: {
+          meditation: { type: "noul", noul: 0.9, confidence: 0.92 },
+        },
+      },
+      tagKeyMap,
+    });
+    expect(plan.description).toBe("Classifies daily journal notes.");
+    expect(plan.fieldEvaluations[0].description).toBe("Did I meditate today?");
+    expect(plan.fieldEvaluations[1].status).toBe("missing_answer");
+    expect(plan.fieldEvaluations[1].description).toBe(
+      "Shown even when answer is missing."
+    );
+  });
 });

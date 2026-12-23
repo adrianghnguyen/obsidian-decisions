@@ -716,6 +716,7 @@ export interface BulkFieldOverview {
   key: string;
   rulesetId: string;
   field: string;
+  description?: string;
   hasCustomThreshold: boolean;
   eligibleCount: number;
   alreadyFilledCount: number;
@@ -784,6 +785,7 @@ export function summarizeBulkFieldOverviews(
     key: string;
     rulesetId: string;
     field: string;
+    description?: string;
     hasCustomThreshold: boolean;
     eligibleCount: number;
     alreadyFilledCount: number;
@@ -810,6 +812,7 @@ export function summarizeBulkFieldOverviews(
         key,
         rulesetId,
         field: ev.field,
+        ...(ev.description ? { description: ev.description } : {}),
         hasCustomThreshold: ev.hasCustomThreshold === true,
         eligibleCount: 0,
         alreadyFilledCount: 0,
@@ -823,8 +826,9 @@ export function summarizeBulkFieldOverviews(
         proposedSet: new Set<string>(),
       };
       map.set(key, entry);
-    } else if (ev.hasCustomThreshold) {
-      entry.hasCustomThreshold = true;
+    } else {
+      if (!entry.description && ev.description) entry.description = ev.description;
+      if (ev.hasCustomThreshold) entry.hasCustomThreshold = true;
     }
     return entry;
   };
@@ -917,6 +921,7 @@ export function summarizeBulkFieldOverviews(
       key: entry.key,
       rulesetId: entry.rulesetId,
       field: entry.field,
+      ...(entry.description ? { description: entry.description } : {}),
       hasCustomThreshold: entry.hasCustomThreshold,
       eligibleCount: entry.eligibleCount,
       alreadyFilledCount: entry.alreadyFilledCount,

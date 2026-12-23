@@ -1,5 +1,6 @@
 import { Modal, type App, type TFile } from "obsidian";
 import type { DecisionsConfig } from "../core/types";
+import { renderDescriptionHint } from "./description-tooltip";
 import type { ActiveRulesetState, ActiveRulesetStatus } from "./runner";
 
 export interface RulesetPanelActions {
@@ -154,6 +155,7 @@ export function renderRulesetPanel(
         cls: "decisions-ruleset-version",
         text: `v${status.version}`,
       });
+      renderDescriptionHint(nameGroup, status.description);
 
       const rightGroup = topRow.createDiv({ cls: "decisions-ruleset-badges" });
       const tooltip = stateDotTooltip(status.activeState, status.activeDetail);
@@ -172,41 +174,87 @@ export function renderRulesetPanel(
       ) {
         const eligible = status.eligibleCount ?? status.pendingCount ?? 0;
         const pending = status.pendingCount ?? eligible;
+        const topBlocker = status.blockedByPrerequisites?.[0];
         let badgeText: string;
         let badgeTooltip: string;
-        let isUpToDateBadge = false;
-        if (eligible === 0) {
+        let badgeExtraCls = "";
+        if (eligible === 0 && topBlocker) {
+          badgeText = "Needs backfill";
+          badgeTooltip = `${topBlocker.blockedNoteCount} ${
+            topBlocker.blockedNoteCount === 1 ? "note is" : "notes are"
+          } waiting on ${topBlocker.rulesetId} (${topBlocker.missingFields.join(", ")})`;
+          badgeExtraCls = " is-needs-backfill";
+        } else if (eligible === 0) {
           badgeText = "0 notes";
-          badgeTooltip = "No matching notes";
+          badgeTooltip =
+            status.totalGlobMatched && status.totalGlobMatched > 0
+              ? `0 eligible (${status.totalGlobMatched} matched glob, all excluded by filters)`
+              : "No matching notes";
         } else if (pending === 0) {
           badgeText = "Up to date";
           badgeTooltip = `All ${eligible} matching ${eligible === 1 ? "note is" : "notes are"} up to date`;
-          isUpToDateBadge = true;
+          badgeExtraCls = " is-uptodate";
         } else {
           badgeText = `${pending} pending`;
           badgeTooltip = `${pending} pending of ${eligible} matching ${eligible === 1 ? "note" : "notes"}`;
         }
         const countEl = rightGroup.createSpan({
-          cls: `decisions-ruleset-count${isUpToDateBadge ? " is-uptodate" : ""}`,
+          cls: `decisions-ruleset-count${badgeExtraCls}`,
           text: badgeText,
         });
         countEl.setAttr("title", badgeTooltip);
+
+        if (eligible > 0 && topBlocker) {
+          const backfillPill = rightGroup.createSpan({
+            cls: "decisions-ruleset-count is-needs-backfill",
+            text: `+${topBlocker.blockedNoteCount} backfill`,
+          });
+          backfillPill.setAttr(
+            "title",
+            `${topBlocker.blockedNoteCount} more ${
+              topBlocker.blockedNoteCount === 1 ? "note needs" : "notes need"
+            } ${topBlocker.rulesetId} (${topBlocker.missingFields.join(", ")})`
+          );
+        }
       }
 
-      // Secondary line: glob or exact skip detail
-      const detailText =
+      // Secondary line: always preserve active note's own skip detail, or glob
+      const blockers = status.blockedByPrerequisites ?? [];
+      const topBlocker = blockers[0];
+      const isNeedsBackfillCard =
+        (status.eligibleCount ?? 0) === 0 && Boolean(topBlocker);
+      const activeIsSkipped =
         (status.activeState === "filtered_out" || status.activeState === "opt_out") &&
-        status.activeDetail
-          ? `Skipped: ${status.activeDetail}`
-          : status.glob;
+        Boolean(status.activeDetail);
+      const detailText = activeIsSkipped
+        ? `This note: ${status.activeDetail}`
+        : status.glob;
       card.createDiv({
-        cls: `decisions-ruleset-detail ${
-          status.activeState === "filtered_out" || status.activeState === "opt_out"
-            ? "is-filtered"
-            : ""
-        }`,
+        cls: `decisions-ruleset-detail ${activeIsSkipped ? "is-filtered" : ""}`,
         text: detailText,
       });
+
+      // Dedicated vault-wide backfill hint line (visible without hover, works on mobile)
+      if (blockers.length > 0 && topBlocker) {
+        const producersLabel = blockers.map((b) => b.rulesetId).join(", ");
+        const totalWaiting = new Set(blockers.flatMap((b) => b.blockedPaths)).size ||
+          topBlocker.blockedNoteCount;
+        const prefix = isNeedsBackfillCard ? "" : "more ";
+        card.createDiv({
+          cls: "decisions-ruleset-backfill-hint",
+          text: `${totalWaiting} ${prefix}${
+            totalWaiting === 1 ? "note needs" : "notes need"
+          } ${producersLabel}`,
+        });
+      }
+
+      if (status.description) {
+        card.createDiv({
+          cls: "decisions-ruleset-desc",
+          text: status.description,
+          attr: { title: status.description },
+        });
+      }
 
       // Action buttons
       const rowActions = card.createDiv({ cls: "decisions-ruleset-actions" });
@@ -241,6 +289,10 @@ export function renderRulesetPanel(
           text: "Preview anyway",
           cls: "decisions-btn-ghost",
         });
+        forceBtn.setAttr(
+          "title",
+          "Run a preview ignoring where/exclude filters on this note"
+        );
         forceBtn.addEventListener("click", () => {
           closePanel();
           actions.onForcePreviewActive(status.rulesetId);
@@ -248,8 +300,8 @@ export function renderRulesetPanel(
       }
 
       const bulkBtn = rowActions.createEl("button", {
-        text: "Bulk classify",
-        cls: "decisions-btn-bulk",
+        text: isNeedsBackfillCard ? "Backfill…" : "Bulk classify",
+        cls: `decisions-btn-bulk${isNeedsBackfillCard ? " is-backfill" : ""}`,
       });
       bulkBtn.addEventListener("click", () => {
         closePanel();

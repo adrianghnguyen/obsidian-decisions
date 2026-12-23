@@ -15,6 +15,30 @@ export type FilterResult =
   | { eligible: true }
   | { eligible: false; reason: FilterSkipReason; detail: string };
 
+export type FilterFailureKind =
+  | "excluded_path"
+  | "exclude_where"
+  | "missing_field"
+  | "value_mismatch";
+
+export interface FilterFailureDetail {
+  kind: FilterFailureKind;
+  field?: string;
+  op?: keyof FilterOperatorCondition;
+  expected?: unknown;
+  detail: string;
+  label: string;
+}
+
+export type DetailedFilterResult =
+  | { eligible: true; failures: [] }
+  | {
+      eligible: false;
+      reason: FilterSkipReason;
+      detail: string;
+      failures: FilterFailureDetail[];
+    };
+
 const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_DATETIME_RE =
   /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|([+-])(\d{2}):?(\d{2}))?$/;
@@ -618,4 +642,244 @@ export function evaluateRulesetEligibility(params: {
   }
 
   return { eligible: true };
+}
+
+function formatExpectedValue(expected: unknown): string {
+  if (Array.isArray(expected)) {
+    return `[${expected.map((v) => String(v)).join(", ")}]`;
+  }
+  return String(expected);
+}
+
+function formatWhereMismatchLabel(
+  field: string,
+  op: keyof FilterOperatorCondition,
+  expected: unknown
+): string {
+  const val = formatExpectedValue(expected);
+  switch (op) {
+    case "eq":
+      return `${field} != ${val}`;
+    case "not_eq":
+      return `${field} == ${val}`;
+    case "in":
+      return `${field} not in ${val}`;
+    case "not_in":
+      return `${field} in ${val}`;
+    case "contains":
+      return `${field} missing ${val}`;
+    case "contains_any":
+      return `${field} missing any of ${val}`;
+    case "not_contains":
+      return `${field} contains ${val}`;
+    case "not_contains_any":
+      return `${field} contains ${val}`;
+    case "exists":
+      return expected === true ? `missing ${field}` : `${field} already exists`;
+    case "lt":
+      return `${field} >= ${val}`;
+    case "lte":
+      return `${field} > ${val}`;
+    case "gt":
+      return `${field} <= ${val}`;
+    case "gte":
+      return `${field} < ${val}`;
+    case "before":
+      return `${field} not before ${val}`;
+    case "on_or_before":
+      return `${field} after ${val}`;
+    case "after":
+      return `${field} not after ${val}`;
+    case "on_or_after":
+      return `${field} before ${val}`;
+    default:
+      return `${field}.${op} failed`;
+  }
+}
+
+function formatExcludeWhereLabel(
+  field: string,
+  op: keyof FilterOperatorCondition,
+  expected: unknown
+): string {
+  const val = formatExpectedValue(expected);
+  switch (op) {
+    case "eq":
+      return `excluded: ${field} == ${val}`;
+    case "in":
+      return `excluded: ${field} in ${val}`;
+    case "contains":
+    case "contains_any":
+      return `excluded: ${field} contains ${val}`;
+    case "exists":
+      return expected === true ? `excluded: ${field} exists` : `excluded: ${field} missing`;
+    default:
+      return `excluded: ${field}.${op} ${val}`;
+  }
+}
+
+function collectExcludeWhereFailures(
+  clause: FilterClause | undefined,
+  context: {
+    filePath: string;
+    frontmatter: Record<string, unknown> | undefined;
+    fileMtime?: number;
+    nowMs?: number;
+  },
+  out: FilterFailureDetail[]
+): void {
+  if (!clause) {
+    return;
+  }
+  for (const [field, condition] of Object.entries(clause)) {
+    const actual = resolveFilterFieldValue(field, context);
+    for (const [opKey, expected] of Object.entries(condition)) {
+      if (expected === undefined) continue;
+      const op = opKey as keyof FilterOperatorCondition;
+      if (
+        evaluateSingleOperator(
+          field,
+          actual,
+          op,
+          expected,
+          "exclude_where",
+          context.nowMs
+        )
+      ) {
+        out.push({
+          kind: "exclude_where",
+          field,
+          op,
+          expected,
+          detail: `matched exclude_where ${field}.${op}`,
+          label: formatExcludeWhereLabel(field, op, expected),
+        });
+      }
+    }
+  }
+}
+
+function collectWhereFailures(
+  clause: FilterClause | undefined,
+  context: {
+    filePath: string;
+    frontmatter: Record<string, unknown> | undefined;
+    fileMtime?: number;
+    nowMs?: number;
+  },
+  out: FilterFailureDetail[],
+  seenMissingFields: Set<string>
+): void {
+  if (!clause) {
+    return;
+  }
+  for (const [field, condition] of Object.entries(clause)) {
+    const actual = resolveFilterFieldValue(field, context);
+    const present = isValuePresent(actual);
+    for (const [opKey, expected] of Object.entries(condition)) {
+      if (expected === undefined) continue;
+      const op = opKey as keyof FilterOperatorCondition;
+      if (!evaluateSingleOperator(field, actual, op, expected, "where", context.nowMs)) {
+        const isMissing = !present && (op !== "exists" || expected === true);
+        if (isMissing) {
+          if (!seenMissingFields.has(field)) {
+            seenMissingFields.add(field);
+            out.push({
+              kind: "missing_field",
+              field,
+              op,
+              expected,
+              detail: `failed where ${field}.${op}`,
+              label: `missing ${field}`,
+            });
+          }
+        } else {
+          out.push({
+            kind: "value_mismatch",
+            field,
+            op,
+            expected,
+            detail: `failed where ${field}.${op}`,
+            label: formatWhereMismatchLabel(field, op, expected),
+          });
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Full diagnostic variant of `evaluateRulesetEligibility` that collects all
+ * failing `exclude_where` and `where` conditions and distinguishes missing
+ * frontmatter properties (`missing_field`) from present properties with
+ * non-matching values (`value_mismatch`).
+ */
+export function evaluateRulesetEligibilityDetailed(params: {
+  filePath: string;
+  frontmatter: Record<string, unknown> | undefined;
+  ruleset: RulesetConfig;
+  globalConfig?: Pick<DecisionsConfig, "exclude" | "where" | "exclude_where">;
+  ignoredPath?: string;
+  fileMtime?: number;
+  nowMs?: number;
+}): DetailedFilterResult {
+  const { filePath, frontmatter, ruleset, globalConfig, ignoredPath, fileMtime, nowMs } = params;
+  const filterContext = { filePath, frontmatter, fileMtime, nowMs };
+
+  if (ignoredPath && normalizePathSimple(filePath) === normalizePathSimple(ignoredPath)) {
+    const detail = `is configured ruleset file "${ignoredPath}"`;
+    return {
+      eligible: false,
+      reason: "excluded_path",
+      detail,
+      failures: [
+        {
+          kind: "excluded_path",
+          detail,
+          label: "configured ruleset file",
+        },
+      ],
+    };
+  }
+
+  const excludeGlobs = [
+    ...(globalConfig?.exclude ?? []),
+    ...(ruleset.exclude ?? []),
+  ];
+  for (const pattern of excludeGlobs) {
+    if (matchGlob(pattern, filePath)) {
+      const detail = `matched exclude glob "${pattern}"`;
+      return {
+        eligible: false,
+        reason: "excluded_path",
+        detail,
+        failures: [
+          {
+            kind: "excluded_path",
+            detail,
+            label: `exclude glob "${pattern}"`,
+          },
+        ],
+      };
+    }
+  }
+
+  const failures: FilterFailureDetail[] = [];
+  collectExcludeWhereFailures(globalConfig?.exclude_where, filterContext, failures);
+  collectExcludeWhereFailures(ruleset.exclude_where, filterContext, failures);
+
+  const seenMissingFields = new Set<string>();
+  collectWhereFailures(globalConfig?.where, filterContext, failures, seenMissingFields);
+  collectWhereFailures(ruleset.where, filterContext, failures, seenMissingFields);
+
+  if (failures.length > 0) {
+    return {
+      eligible: false,
+      reason: "filtered_out",
+      detail: failures[0].detail,
+      failures,
+    };
+  }
+
+  return { eligible: true, failures: [] };
 }

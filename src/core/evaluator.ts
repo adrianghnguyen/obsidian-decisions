@@ -244,6 +244,7 @@ function evaluateField(
     return {
       field: fieldName,
       type: rule.type,
+      ...(rule.description ? { description: rule.description } : {}),
       status: "missing_answer",
       writeMode,
       existingValue,
@@ -294,6 +295,7 @@ function evaluateField(
     return {
       field: fieldName,
       type: rule.type,
+      ...(rule.description ? { description: rule.description } : {}),
       status: "missing_answer",
       writeMode,
       ...(hasCustomThreshold ? { hasCustomThreshold: true } : {}),
@@ -310,6 +312,7 @@ function evaluateField(
   const delta = computeScoreDelta(rule.type, existingValue, proposedValue);
   const metaFlags = {
     writeMode,
+    ...(rule.description ? { description: rule.description } : {}),
     ...(hasCustomThreshold ? { hasCustomThreshold: true } : {}),
   };
 
@@ -511,6 +514,7 @@ export function evaluateRulesetResponse(options: EvaluateOptions): EvaluationPla
 
   return {
     rulesetId,
+    ...(ruleset.description ? { description: ruleset.description } : {}),
     version: ruleset.version,
     bodyHash: effectiveHash,
     stateStamp,

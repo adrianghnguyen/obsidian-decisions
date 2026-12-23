@@ -35,6 +35,22 @@ function isTriageMode(value: unknown): value is TriageMode {
   );
 }
 
+function validateDescription(
+  raw: unknown,
+  path: string,
+  errors: string[]
+): string | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  if (typeof raw !== "string") {
+    errors.push(`${path}.description must be a string.`);
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 const ALLOWED_FILTER_OPERATORS = new Set<keyof FilterOperatorCondition>([
   "eq",
   "not_eq",
@@ -239,6 +255,8 @@ function validateTagRules(
     return undefined;
   }
 
+  const description = validateDescription(raw.description, path, errors);
+
   let threshold: number | undefined;
   if (raw.threshold !== undefined) {
     if (!isProbability(raw.threshold)) {
@@ -280,6 +298,7 @@ function validateTagRules(
   }
 
   return {
+    ...(description !== undefined ? { description } : {}),
     threshold,
     write_mode: writeMode,
     candidates,
@@ -301,6 +320,8 @@ function validateFieldRule(
     errors.push(`${path}.type must be "noul", "choice", or "score".`);
     return undefined;
   }
+
+  const description = validateDescription(raw.description, path, errors);
 
   if (typeof raw.instructions !== "string" || !raw.instructions.trim()) {
     errors.push(`${path}.instructions must be a non-empty string.`);
@@ -356,6 +377,7 @@ function validateFieldRule(
 
     return {
       type: "noul",
+      ...(description !== undefined ? { description } : {}),
       instructions: typeof raw.instructions === "string" ? raw.instructions.trim() : "",
       write_mode: writeMode,
       threshold,
@@ -389,6 +411,7 @@ function validateFieldRule(
     }
     return {
       type: "choice",
+      ...(description !== undefined ? { description } : {}),
       instructions: typeof raw.instructions === "string" ? raw.instructions.trim() : "",
       criteria,
       write_mode: writeMode,
@@ -417,6 +440,7 @@ function validateFieldRule(
   });
   return {
     type: "score",
+    ...(description !== undefined ? { description } : {}),
     instructions: typeof raw.instructions === "string" ? raw.instructions.trim() : "",
     criteria,
     write_mode: writeMode,
@@ -545,6 +569,7 @@ function validateParsedDocument(
       errors.push(`${base} must define at least one field or tag_rules.`);
     }
 
+    const description = validateDescription(rawRuleset.description, base, errors);
     const exclude = validateExcludeGlobs(rawRuleset.exclude, `${base}.exclude`, errors);
     const where = validateFilterClause(rawRuleset.where, `${base}.where`, errors);
     const excludeWhere = validateFilterClause(
@@ -554,6 +579,7 @@ function validateParsedDocument(
     );
 
     rulesets[rulesetId] = {
+      ...(description !== undefined ? { description } : {}),
       glob: typeof rawRuleset.glob === "string" ? rawRuleset.glob.trim() : "",
       exclude,
       where,

@@ -666,4 +666,75 @@ daily:
     expect(parsed.errors).toEqual([]);
     expect(parsed.config?.rulesets.daily.auto_apply_threshold).toBe(0.75);
   });
+
+  it("parses optional free-text description on ruleset, fields, and tag_rules", () => {
+    const yamlText = `
+rulesets:
+  daily:
+    description: "  Summarizes daily journal entries for reflection.  "
+    glob: "Daily/*.md"
+    version: 1
+    fields:
+      meditation:
+        type: noul
+        description: "  Checks whether I practiced mindfulness today.  "
+        instructions: "Did the author meditate?"
+      theme:
+        type: choice
+        description: "Main focus area of the day."
+        instructions: "Pick the main theme."
+        criteria:
+          work: "Career or job"
+          personal: "Home or hobbies"
+      mood:
+        type: score
+        description: "   "
+        instructions: "Rate mood."
+        criteria:
+          - "1 - Low"
+          - "2 - High"
+    tag_rules:
+      description: "Optional topic tags."
+      candidates:
+        idea: "Contains a new idea."
+`;
+    const res = parseRulesetYaml(yamlText);
+    expect(res.errors).toEqual([]);
+    const rs = res.config?.rulesets.daily;
+    expect(rs?.description).toBe("Summarizes daily journal entries for reflection.");
+    expect(rs?.fields.meditation.description).toBe(
+      "Checks whether I practiced mindfulness today."
+    );
+    expect(rs?.fields.theme.description).toBe("Main focus area of the day.");
+    expect(rs?.fields.mood.description).toBeUndefined();
+    expect(rs?.tag_rules?.description).toBe("Optional topic tags.");
+  });
+
+  it("rejects non-string description values", () => {
+    const yamlText = `
+rulesets:
+  daily:
+    description: 123
+    glob: "Daily/*.md"
+    version: 1
+    fields:
+      meditation:
+        type: noul
+        description: ["bad"]
+        instructions: "Did the author meditate?"
+    tag_rules:
+      description: { nested: true }
+      candidates:
+        idea: "Contains a new idea."
+`;
+    const res = parseRulesetYaml(yamlText);
+    expect(res.config).toBeNull();
+    expect(res.errors).toContain("rulesets.daily.description must be a string.");
+    expect(res.errors).toContain(
+      "rulesets.daily.fields.meditation.description must be a string."
+    );
+    expect(res.errors).toContain(
+      "rulesets.daily.tag_rules.description must be a string."
+    );
+  });
 });

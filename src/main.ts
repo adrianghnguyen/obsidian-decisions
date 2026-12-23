@@ -11,6 +11,7 @@ import {
   BulkDryRunProgressModal,
   BulkReviewModal,
   BulkRunConfigModal,
+  ChainedBulkApplyProgressModal,
 } from "./plugin/bulk-modals";
 import { registerDecisionsCliHandlers } from "./plugin/cli-handlers";
 import { DecisionsPreviewModal } from "./plugin/preview-modal";
@@ -627,6 +628,24 @@ export default class DecisionsPlugin extends Plugin {
         this.settings.defaultBulkBatchLimit,
         this.settings.defaultTriageMode,
         (options) => {
+          const onContinueToRuleset = (downstreamId: string) => {
+            void this.openBulkConfigModal(downstreamId);
+          };
+          if (options.chainedStageOrder && options.chainedStageOrder.length > 1) {
+            this.setJobStatus("running chained backfill…");
+            new ChainedBulkApplyProgressModal(
+              this.app,
+              this.runner,
+              config,
+              options,
+              options.chainedStageOrder,
+              () => {
+                this.setJobStatus(null);
+                void this.refreshConfig();
+              }
+            ).open();
+            return;
+          }
           if (options.skipDryRun) {
             this.setJobStatus("applying classifications…");
             new BulkApplyProgressModal(
@@ -637,7 +656,8 @@ export default class DecisionsPlugin extends Plugin {
               () => {
                 this.setJobStatus(null);
                 void this.refreshConfig();
-              }
+              },
+              onContinueToRuleset
             ).open();
             return;
           }
@@ -657,7 +677,8 @@ export default class DecisionsPlugin extends Plugin {
                 options,
                 () => {
                   void this.refreshConfig();
-                }
+                },
+                onContinueToRuleset
               ).open();
             }
           ).open();
