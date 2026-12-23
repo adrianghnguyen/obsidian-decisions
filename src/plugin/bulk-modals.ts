@@ -18,7 +18,6 @@ import {
   type BulkFieldOverview,
 } from "../core/diff";
 import {
-  isAsymmetricFlagClear,
   isOverwriteEligibleEvaluation,
   shouldPrecheckOverwrite,
 } from "../core/evaluator";
@@ -55,12 +54,8 @@ const VALUE_COLOR_PALETTE = [
 
 function getValueColorVar(
   value: string,
-  allValues: ReadonlyArray<string>,
-  isRisk: boolean
+  allValues: ReadonlyArray<string>
 ): string {
-  if (isRisk) {
-    return value === "true" ? "var(--color-red)" : "var(--color-blue)";
-  }
   if (
     allValues.length > 0 &&
     allValues.every((v) => v === "true" || v === "false")
@@ -153,12 +148,6 @@ function getPaneBadgeInfo(ev: FieldEvaluation): {
         label: "Apply",
         cls: "decisions-badge decisions-badge-apply",
         tooltip: ev.detail ?? "Met confidence threshold and will be written",
-      };
-    case "risk_flagged":
-      return {
-        label: "Risk alert",
-        cls: "decisions-badge decisions-badge-risk",
-        tooltip: ev.detail ?? "Sensitive-content check crossed its alert threshold",
       };
     case "triage":
       return {
@@ -1929,7 +1918,6 @@ export class BulkReviewModal extends Modal {
       rulesetId: string;
       field: string;
       value: number;
-      isFlagAbove: boolean;
       hasCustomThreshold: boolean;
     }
   >();
@@ -1986,7 +1974,6 @@ export class BulkReviewModal extends Modal {
                 rulesetId: plan.rulesetId,
                 field: ev.field,
                 value: ev.thresholdUsed,
-                isFlagAbove: ev.isFlagAbove === true,
                 hasCustomThreshold: ev.hasCustomThreshold === true,
               });
             }
@@ -2034,7 +2021,7 @@ export class BulkReviewModal extends Modal {
     if (!info) return 0.85;
     const fieldOverride = this.fieldThresholdOverrides.get(fieldKey);
     if (fieldOverride !== undefined) return fieldOverride;
-    if (!info.isFlagAbove && !info.hasCustomThreshold) {
+    if (!info.hasCustomThreshold) {
       const rulesetOverride = this.thresholdOverrides.get(info.rulesetId);
       if (rulesetOverride !== undefined) return rulesetOverride;
     }
@@ -2051,7 +2038,7 @@ export class BulkReviewModal extends Modal {
     label: string;
     rulesetId: string;
     nextValue: number;
-    field?: { name: string; key: "threshold" | "flag_above" };
+    field?: { name: string; key: "threshold" };
     overrideKind: "ruleset" | "field";
     overrideKey: string;
   }> {
@@ -2059,7 +2046,7 @@ export class BulkReviewModal extends Modal {
       label: string;
       rulesetId: string;
       nextValue: number;
-      field?: { name: string; key: "threshold" | "flag_above" };
+      field?: { name: string; key: "threshold" };
       overrideKind: "ruleset" | "field";
       overrideKey: string;
     }> = [];
@@ -2087,7 +2074,7 @@ export class BulkReviewModal extends Modal {
           nextValue: override,
           field: {
             name: info.field,
-            key: info.isFlagAbove ? "flag_above" : "threshold",
+            key: "threshold",
           },
           overrideKind: "field",
           overrideKey: fieldKey,
@@ -2104,7 +2091,6 @@ export class BulkReviewModal extends Modal {
       rulesetId: string;
       field: string;
       value: number;
-      isFlagAbove: boolean;
       hasCustomThreshold: boolean;
     };
   } | null {
@@ -2121,7 +2107,7 @@ export class BulkReviewModal extends Modal {
     nextVal: number,
     overrideKind: "ruleset" | "field",
     overrideKey: string,
-    field?: { name: string; key: "threshold" | "flag_above" }
+    field?: { name: string; key: "threshold" }
   ): Promise<boolean> {
     const res = await this.runner.updateRulesetThreshold(rulesetId, nextVal, field);
     if (!res.saved) {
@@ -2134,7 +2120,7 @@ export class BulkReviewModal extends Modal {
       this.thresholdOverrides.delete(rulesetId);
       // Sync inherited fields whose saved value tracked the old default
       for (const info of this.savedFieldThresholds.values()) {
-        if (info.rulesetId === rulesetId && !info.hasCustomThreshold && !info.isFlagAbove) {
+        if (info.rulesetId === rulesetId && !info.hasCustomThreshold) {
           info.value = nextVal;
         }
       }
@@ -2143,9 +2129,7 @@ export class BulkReviewModal extends Modal {
       const info = this.savedFieldThresholds.get(overrideKey);
       if (info) {
         info.value = nextVal;
-        if (!info.isFlagAbove) {
-          info.hasCustomThreshold = true;
-        }
+        info.hasCustomThreshold = true;
       }
       this.fieldThresholdOverrides.delete(overrideKey);
       new Notice(`Updated ${field?.name ?? overrideKey} threshold to ${pct}%.`);
@@ -2171,14 +2155,6 @@ export class BulkReviewModal extends Modal {
     );
   }
 
-  private hasActiveRisk(item: DryRunFileItem): boolean {
-    return item.plans.some((plan) =>
-      plan.fieldEvaluations.some(
-        (ev) => ev.status === "risk_flagged" && ev.field in plan.fieldPatches
-      )
-    );
-  }
-
   private getFilteredItems(adjustedMap: Map<string, DryRunFileItem>): DryRunFileItem[] {
     return this.result.items.filter((item) => {
       if (this.changedOnly && !item.hasWouldChange) return false;
@@ -2196,7 +2172,7 @@ export class BulkReviewModal extends Modal {
       }
       if (this.flaggedOnly) {
         const adjusted = adjustedMap.get(item.path) ?? this.getAdjustedItem(item);
-        if (!this.hasActiveTriage(adjusted) && !this.hasActiveRisk(adjusted)) {
+        if (!this.hasActiveTriage(adjusted)) {
           return false;
         }
       }
@@ -2252,7 +2228,7 @@ export class BulkReviewModal extends Modal {
     const evaluatedCount = this.result.items.length;
     const wouldChangeCount = this.result.items.filter((i) => i.hasWouldChange).length;
     const adjustedFlaggedCount = adjustedItems.filter(
-      (item) => this.hasActiveTriage(item) || this.hasActiveRisk(item)
+      (item) => this.hasActiveTriage(item)
     ).length;
 
     // Header + layperson help toggle
@@ -2321,14 +2297,14 @@ export class BulkReviewModal extends Modal {
         text: "The overview table shows how many notes get filled and the mix of values chosen across every property at once.",
       });
 
-      const riskCol = helpGrid.createDiv({ cls: "decisions-help-item" });
-      riskCol.createSpan({
-        cls: "decisions-help-label is-risk",
+      const verifyCol = helpGrid.createDiv({ cls: "decisions-help-item" });
+      verifyCol.createSpan({
+        cls: "decisions-help-label",
         text: "3. Verify real notes",
       });
-      riskCol.createDiv({
+      verifyCol.createDiv({
         cls: "decisions-help-desc",
-        text: "Click any dot in Step 1 (or any row in Step 3) to read the note and inspect exact frontmatter changes. Sensitive-content risk alerts are highlighted in red.",
+        text: "Click any dot in Step 1 (or any row in Step 3) to read the note and inspect exact frontmatter changes.",
       });
     }
 
@@ -2339,11 +2315,8 @@ export class BulkReviewModal extends Modal {
       `${stats.filesToModify} modified`,
       `${stats.totalFieldUpdates} field writes`,
       `${stats.filesWithTriage} review flags`,
+      `${this.result.errors.length} errors`,
     ];
-    if (stats.filesWithRiskFlags > 0) {
-      topParts.push(`${stats.filesWithRiskFlags} risk alerts`);
-    }
-    topParts.push(`${this.result.errors.length} errors`);
     summaryTop.createSpan({ text: topParts.join(" · ") });
 
     if (this.triageMode === "skip_flags") {
@@ -2443,8 +2416,7 @@ export class BulkReviewModal extends Modal {
             for (const ev of plan.fieldEvaluations) {
               if (
                 isOverwriteEligibleEvaluation(ev, this.result.existingMode) &&
-                ev.meetsThreshold &&
-                !isAsymmetricFlagClear(ev)
+                ev.meetsThreshold
               ) {
                 overwriteSet.add(makeOverwriteKey(plan.rulesetId, ev.field));
               }
@@ -2514,11 +2486,11 @@ export class BulkReviewModal extends Modal {
     });
 
     const flaggedBtn = filterBar.createEl("button", {
-      text: `Needs review / Risk (${adjustedFlaggedCount})`,
+      text: `Needs review (${adjustedFlaggedCount})`,
       cls: this.flaggedOnly ? "mod-cta" : "",
       attr: {
         "aria-label":
-          "Notes where the AI wasn't sure enough (Needs review) or a sensitive-content check triggered (Risk alert)",
+          "Notes where the AI wasn't sure enough (Needs review)",
       },
     });
     flaggedBtn.addEventListener("click", () => {
@@ -2847,7 +2819,7 @@ export class BulkReviewModal extends Modal {
     const rulesetsWithInherited = rulesetIds.filter((rsId) =>
       fieldEntries.some(
         ([, info]) =>
-          info.rulesetId === rsId && !info.hasCustomThreshold && !info.isFlagAbove
+          info.rulesetId === rsId && !info.hasCustomThreshold
       )
     );
 
@@ -2869,7 +2841,6 @@ export class BulkReviewModal extends Modal {
     const fieldInfo = isFieldTarget
       ? this.savedFieldThresholds.get(targetFieldKey)
       : undefined;
-    const isRisk = fieldInfo?.isFlagAbove === true;
 
     const savedVal = fieldInfo
       ? fieldInfo.value
@@ -2881,11 +2852,11 @@ export class BulkReviewModal extends Modal {
     const currentPct = Math.round(currentVal * 100);
     const isModified = currentPct !== savedPct;
 
-    const minPct = isRisk ? 5 : 50;
-    const maxPct = isRisk ? 95 : 99;
-    const spanMin = isRisk ? 0 : 50;
+    const minPct = 50;
+    const maxPct = 99;
+    const spanMin = 50;
     const spanMax = 100;
-    const bucketSize = isRisk ? 10 : 5;
+    const bucketSize = 5;
 
     interface EligiblePoint {
       path: string;
@@ -2906,15 +2877,13 @@ export class BulkReviewModal extends Modal {
           if (ev.status === "missing_answer") continue;
           const matchesTarget = fieldInfo
             ? ev.field === fieldInfo.field
-            : !ev.hasCustomThreshold && !ev.isFlagAbove;
+            : !ev.hasCustomThreshold;
           if (!matchesTarget) continue;
           if (ev.status === "skip_existing") {
             alreadyFilledCount += 1;
             continue;
           }
-          const valueStr = isRisk
-            ? String(ev.proposedValue ?? "false")
-            : String(ev.proposedValue ?? "");
+          const valueStr = String(ev.proposedValue ?? "");
           eligiblePoints.push({
             path: item.path,
             shortName,
@@ -2929,17 +2898,15 @@ export class BulkReviewModal extends Modal {
     const distinctValues = sortFieldValueLabels(
       eligiblePoints.map((pt) => pt.valueStr).filter((v) => v !== "")
     );
-    const colorValues = isRisk
-      ? ["true", "false"]
-      : distinctValues.length > 0
-        ? distinctValues
-        : ["true", "false"];
+    const colorValues =
+      distinctValues.length > 0 ? distinctValues : ["true", "false"];
 
     const useDotView =
       Boolean(fieldInfo) &&
       eligiblePoints.length > 0 &&
       eligiblePoints.length <= DOT_VIEW_MAX_NOTES &&
-      (isRisk || (distinctValues.length > 0 && distinctValues.length <= DOT_VIEW_MAX_LANES));
+      distinctValues.length > 0 &&
+      distinctValues.length <= DOT_VIEW_MAX_LANES;
 
     const section = container.createDiv({
       cls: "decisions-preview-section decisions-step-section",
@@ -2965,9 +2932,7 @@ export class BulkReviewModal extends Modal {
         text: `${prefix}${info.field}${countText}${isMod ? " •" : ""}`,
         attr: {
           type: "button",
-          "aria-label": info.isFlagAbove
-            ? `Tune risk alert threshold for ${info.field}`
-            : `Tune confidence threshold for ${info.field}`,
+          "aria-label": `Tune confidence threshold for ${info.field}`,
         },
       });
       pill.addEventListener("click", () => {
@@ -3011,9 +2976,7 @@ export class BulkReviewModal extends Modal {
     );
     let scopeText = "";
     if (fieldInfo) {
-      if (fieldInfo.isFlagAbove) {
-        scopeText = `Risk alert threshold (flag_above) for ${fieldInfo.field} — marks true and flags notes when probability meets or exceeds this cutoff.`;
-      } else if (fieldInfo.hasCustomThreshold) {
+      if (fieldInfo.hasCustomThreshold) {
         scopeText = `Custom threshold for ${fieldInfo.field} only — overrides the ${savedDefaultPct}% ruleset default.`;
       } else {
         scopeText = `Currently uses the ${savedDefaultPct}% ruleset default. Dragging here gives ${fieldInfo.field} its own custom threshold.`;
@@ -3022,16 +2985,13 @@ export class BulkReviewModal extends Modal {
       const inheritedNames = fieldEntries
         .filter(
           ([, info]) =>
-            info.rulesetId === targetRulesetId &&
-            !info.hasCustomThreshold &&
-            !info.isFlagAbove
+            info.rulesetId === targetRulesetId && !info.hasCustomThreshold
         )
         .map(([, info]) => info.field);
       const customNames = fieldEntries
         .filter(
           ([, info]) =>
-            info.rulesetId === targetRulesetId &&
-            (info.hasCustomThreshold || info.isFlagAbove)
+            info.rulesetId === targetRulesetId && info.hasCustomThreshold
         )
         .map(([, info]) => info.field);
       scopeText = `Applies to properties without their own threshold (${inheritedNames.join(", ")}).`;
@@ -3051,9 +3011,7 @@ export class BulkReviewModal extends Modal {
     const legendRow = histCard.createDiv({ cls: "decisions-hist-header" });
     const titleSpan = legendRow.createEl("strong", {
       text: useDotView
-        ? isRisk
-          ? `Each dot is one risk check (${eligiblePoints.length}${alreadyFilledCount > 0 ? ` · ${alreadyFilledCount} already filled` : ""})`
-          : `Each dot is one eligible note (${eligiblePoints.length}${alreadyFilledCount > 0 ? ` · ${alreadyFilledCount} already filled` : ""})`
+        ? `Each dot is one eligible note (${eligiblePoints.length}${alreadyFilledCount > 0 ? ` · ${alreadyFilledCount} already filled` : ""})`
         : fieldInfo
           ? `Grouped confidence bars — ${fieldInfo.field}`
           : `Grouped confidence bars — ${targetRulesetId} default`,
@@ -3065,10 +3023,8 @@ export class BulkReviewModal extends Modal {
       for (const val of colorValues) {
         const chip = legendWrap.createSpan({ cls: "decisions-val-legend-item" });
         const swatch = chip.createSpan({ cls: "decisions-val-swatch" });
-        swatch.style.background = getValueColorVar(val, colorValues, isRisk);
-        chip.createSpan({
-          text: isRisk ? (val === "true" ? "Risk alert" : "Clear") : val,
-        });
+        swatch.style.background = getValueColorVar(val, colorValues);
+        chip.createSpan({ text: val });
       }
     } else if (alreadyFilledCount > 0) {
       legendRow.createSpan({
@@ -3077,14 +3033,13 @@ export class BulkReviewModal extends Modal {
       });
     }
 
-    const leftCutoffLabel = isRisk
-      ? "← Clear (false)"
-      : this.triageMode === "write_flags"
+    const leftCutoffLabel =
+      this.triageMode === "write_flags"
         ? "← Flagged for review"
         : this.triageMode === "apply_best_guess"
           ? "← Best guess written"
           : "← Left blank";
-    const rightCutoffLabel = isRisk ? "Risk alert (true) →" : "Will be written →";
+    const rightCutoffLabel = "Will be written →";
 
     const cutPosFor = (pctVal: number): number =>
       Math.min(99, Math.max(0, ((pctVal - spanMin) / (spanMax - spanMin)) * 100));
@@ -3097,7 +3052,7 @@ export class BulkReviewModal extends Modal {
         text: leftCutoffLabel,
       });
       const rightEl = spatial.createSpan({
-        cls: `decisions-spatial-right${isRisk ? " is-risk" : ""}`,
+        cls: "decisions-spatial-right",
         text: rightCutoffLabel,
       });
       const update = (pctVal: number): void => {
@@ -3111,10 +3066,9 @@ export class BulkReviewModal extends Modal {
 
     const commitPct = (nextPct: number): void => {
       if (fieldInfo) {
-        const base =
-          !fieldInfo.isFlagAbove && !fieldInfo.hasCustomThreshold
-            ? this.thresholdOverrides.get(fieldInfo.rulesetId) ?? fieldInfo.value
-            : fieldInfo.value;
+        const base = !fieldInfo.hasCustomThreshold
+          ? this.thresholdOverrides.get(fieldInfo.rulesetId) ?? fieldInfo.value
+          : fieldInfo.value;
         if (nextPct === Math.round(base * 100)) {
           this.fieldThresholdOverrides.delete(targetFieldKey);
         } else {
@@ -3131,9 +3085,8 @@ export class BulkReviewModal extends Modal {
       this.render();
     };
 
-    const shadeKindCls = isRisk
-      ? ""
-      : this.triageMode === "write_flags"
+    const shadeKindCls =
+      this.triageMode === "write_flags"
         ? " is-triage"
         : this.triageMode === "apply_best_guess"
           ? " is-guess"
@@ -3213,16 +3166,6 @@ export class BulkReviewModal extends Modal {
           ? `Lowering ${savedPct}% → ${pctVal}% adds:`
           : `Raising ${savedPct}% → ${pctVal}% drops:`;
       containerEl.createSpan({ cls: "decisions-delta-verb", text: verb });
-      if (isRisk) {
-        const nowC = eligiblePoints.filter((p) => p.rawConf >= thr).length;
-        const oldC = eligiblePoints.filter((p) => p.rawConf >= savedThr).length;
-        const d = nowC - oldC;
-        const item = containerEl.createSpan({ cls: "decisions-delta-item" });
-        const sw = item.createSpan({ cls: "decisions-val-swatch" });
-        sw.style.background = "var(--color-red)";
-        item.createSpan({ text: `${d > 0 ? "+" : ""}${d} risk ${Math.abs(d) === 1 ? "alert" : "alerts"}` });
-        return;
-      }
       if (fieldInfo && colorValues.length <= 6) {
         for (const val of colorValues) {
           const nowC = eligiblePoints.filter(
@@ -3236,7 +3179,7 @@ export class BulkReviewModal extends Modal {
             cls: `decisions-delta-item${d === 0 ? " is-zero" : ""}`,
           });
           const sw = item.createSpan({ cls: "decisions-val-swatch" });
-          sw.style.background = getValueColorVar(val, colorValues, false);
+          sw.style.background = getValueColorVar(val, colorValues);
           item.createSpan({ text: `${d > 0 ? "+" : ""}${d} ${val}` });
         }
       } else {
@@ -3262,11 +3205,11 @@ export class BulkReviewModal extends Modal {
       const swimWrap = histCard.createDiv({ cls: "decisions-swim-wrap" });
 
       // Reverse numeric values so highest rating sits at the top; keep true above false
-      const laneValues = isRisk
-        ? ["p(true)"]
-        : distinctValues.every((v) => v.trim() !== "" && Number.isFinite(Number(v)))
-          ? [...distinctValues].reverse()
-          : distinctValues;
+      const laneValues = distinctValues.every(
+        (v) => v.trim() !== "" && Number.isFinite(Number(v))
+      )
+        ? [...distinctValues].reverse()
+        : distinctValues;
 
       const dotRefs: Array<{
         btn: HTMLButtonElement;
@@ -3289,21 +3232,8 @@ export class BulkReviewModal extends Modal {
           "is-above",
           "is-below-skip",
           "is-below-triage",
-          "is-below-guess",
-          "is-risk"
+          "is-below-guess"
         );
-        if (isRisk) {
-          if (meets) {
-            btn.addClass("is-risk");
-            btn.style.background = "var(--color-red)";
-            btn.style.borderColor = "var(--color-red)";
-          } else {
-            btn.addClass("is-below-skip");
-            btn.style.background = "var(--background-primary)";
-            btn.style.borderColor = "var(--color-blue)";
-          }
-          return;
-        }
         if (meets) {
           btn.addClass("is-above");
           btn.style.background = color;
@@ -3326,14 +3256,10 @@ export class BulkReviewModal extends Modal {
       let previewFn: (pctVal: number) => void = () => {};
 
       for (const laneLabel of laneValues) {
-        const color = isRisk
-          ? "var(--color-red)"
-          : getValueColorVar(laneLabel, colorValues, false);
-        const lanePoints = (
-          isRisk
-            ? [...eligiblePoints]
-            : eligiblePoints.filter((p) => p.valueStr === laneLabel)
-        ).sort((a, b) => a.rawConf - b.rawConf || a.path.localeCompare(b.path));
+        const color = getValueColorVar(laneLabel, colorValues);
+        const lanePoints = eligiblePoints
+          .filter((p) => p.valueStr === laneLabel)
+          .sort((a, b) => a.rawConf - b.rawConf || a.path.localeCompare(b.path));
 
         const laneRow = swimWrap.createDiv({ cls: "decisions-swim-lane" });
         const labelEl = laneRow.createDiv({ cls: "decisions-swim-label" });
@@ -3449,7 +3375,8 @@ export class BulkReviewModal extends Modal {
           const active = points.filter(
             (p) =>
               p.rawConf >= thr ||
-              (!isRisk && (this.triageMode === "apply_best_guess" || p.isPromotedGuess))
+              this.triageMode === "apply_best_guess" ||
+              p.isPromotedGuess
           ).length;
           el.setText(`${active}/${points.length}`);
         }
@@ -3472,15 +3399,13 @@ export class BulkReviewModal extends Modal {
       bindPlotDragAndKeys(overlayEl, previewFn);
 
       const axisEl = histCard.createDiv({ cls: "decisions-hist-axis is-swim" });
-      const axisLabels = isRisk
-        ? ["0%", "20%", "40%", "60%", "80%", "100%"]
-        : ["50%", "60%", "70%", "80%", "90%", "100%"];
+      const axisLabels = ["50%", "60%", "70%", "80%", "90%", "100%"];
       for (const lbl of axisLabels) {
         axisEl.createSpan({ text: lbl });
       }
       const axisCaption = histCard.createDiv({ cls: "decisions-hist-axis-caption is-swim" });
-      axisCaption.createSpan({ text: isRisk ? "← Less likely" : "← Less confident" });
-      axisCaption.createSpan({ text: isRisk ? "More likely →" : "More confident →" });
+      axisCaption.createSpan({ text: "← Less confident" });
+      axisCaption.createSpan({ text: "More confident →" });
     } else {
       // Grouped value-colored stacked-bar fallback (large batches >40 notes, >6 values, or Ruleset default)
       const updateSpatial = makeSpatialHeader(histCard);
@@ -3567,25 +3492,22 @@ export class BulkReviewModal extends Modal {
             continue;
           }
           for (const val of colorValues) {
-            const group = items.filter((p) =>
-              isRisk ? true : p.valueStr === val
-            );
-            if (isRisk && val === "false") continue;
+            const group = items.filter((p) => p.valueStr === val);
             if (group.length === 0) continue;
-            const color = getValueColorVar(val, colorValues, isRisk);
+            const color = getValueColorVar(val, colorValues);
             const above = group.filter((p) => p.rawConf >= thr).length;
             const below = group.length - above;
             if (below > 0) {
               const seg = stackEl.createDiv({ cls: "decisions-hist-seg is-below" });
               seg.style.height = `${(below / items.length) * 100}%`;
-              seg.style.background = isRisk ? "var(--color-blue)" : color;
+              seg.style.background = color;
               seg.style.opacity =
                 this.triageMode === "apply_best_guess" ? "0.62" : "0.3";
             }
             if (above > 0) {
               const seg = stackEl.createDiv({ cls: "decisions-hist-seg" });
               seg.style.height = `${(above / items.length) * 100}%`;
-              seg.style.background = isRisk ? "var(--color-red)" : color;
+              seg.style.background = color;
             }
           }
         }
@@ -3626,15 +3548,13 @@ export class BulkReviewModal extends Modal {
       bindPlotDragAndKeys(plotEl, previewFn);
 
       const axisEl = histCard.createDiv({ cls: "decisions-hist-axis" });
-      const axisLabels = isRisk
-        ? ["0%", "20%", "40%", "60%", "80%", "100%"]
-        : ["50%", "60%", "70%", "80%", "90%", "100%"];
+      const axisLabels = ["50%", "60%", "70%", "80%", "90%", "100%"];
       for (const lbl of axisLabels) {
         axisEl.createSpan({ text: lbl });
       }
       const axisCaption = histCard.createDiv({ cls: "decisions-hist-axis-caption" });
-      axisCaption.createSpan({ text: isRisk ? "← Less likely" : "← Less confident" });
-      axisCaption.createSpan({ text: isRisk ? "More likely →" : "More confident →" });
+      axisCaption.createSpan({ text: "← Less confident" });
+      axisCaption.createSpan({ text: "More confident →" });
     }
 
     // Action row when threshold differs from saved: Reset (far left) · Delta summary · Save X% to ruleset (far right)
@@ -3674,7 +3594,7 @@ export class BulkReviewModal extends Modal {
           fieldInfo
             ? {
                 name: fieldInfo.field,
-                key: fieldInfo.isFlagAbove ? "flag_above" : "threshold",
+                key: "threshold",
               }
             : undefined
         );
@@ -3754,8 +3674,7 @@ export class BulkReviewModal extends Modal {
       const info = this.savedFieldThresholds.get(fieldKey);
       const isSelected =
         this.selectedThresholdTarget === targetKey ||
-        (!ov.isFlagAbove &&
-          !ov.hasCustomThreshold &&
+        (!ov.hasCustomThreshold &&
           this.selectedThresholdTarget === `ruleset::${ov.rulesetId}`);
       const isMod = this.isFieldThresholdModified(fieldKey);
       const effPct = Math.round(this.getEffectiveFieldThreshold(fieldKey) * 100);
@@ -3792,12 +3711,12 @@ export class BulkReviewModal extends Modal {
       if (info) {
         propLeft.createSpan({
           cls: `decisions-min-pill${isMod ? " is-modified" : isSelected ? " is-selected" : ""}`,
-          text: ov.isFlagAbove ? `risk ≥${effPct}%` : `min ${effPct}%`,
+          text: `min ${effPct}%`,
         });
       }
       propCol.createSpan({
         cls: "decisions-overview-role",
-        text: ov.isFlagAbove ? "risk" : ov.hasCustomThreshold ? "custom" : "default",
+        text: ov.hasCustomThreshold ? "custom" : "default",
       });
 
       // Column 2: Notes filled (0–100% coverage bar)
@@ -3839,9 +3758,8 @@ export class BulkReviewModal extends Modal {
 
       // Column 3: Values chosen (true 0–100% proportional segmented bar + breakdown)
       const mixCol = row.createDiv({ cls: "decisions-overview-col-stack" });
-      const colorValues = ov.isFlagAbove
-        ? ["true", "false"]
-        : ov.distinctProposedValues.length > 0
+      const colorValues =
+        ov.distinctProposedValues.length > 0
           ? ov.distinctProposedValues
           : ov.appliedEntries.map((e) => e.label);
 
@@ -3849,7 +3767,7 @@ export class BulkReviewModal extends Modal {
         mixCol.createDiv({ cls: "decisions-overview-seg-empty" });
         mixCol.createDiv({
           cls: "decisions-overview-mix is-empty",
-          text: `None written at ${ov.isFlagAbove ? `risk ≥${effPct}%` : `min ${effPct}%`}`,
+          text: `None written at min ${effPct}%`,
         });
       } else {
         const segTrack = mixCol.createDiv({ cls: "decisions-overview-seg-track" });
@@ -3862,17 +3780,17 @@ export class BulkReviewModal extends Modal {
             },
           });
           seg.style.width = `${entry.exactPct}%`;
-          seg.style.background = getValueColorVar(entry.label, colorValues, ov.isFlagAbove);
+          seg.style.background = getValueColorVar(entry.label, colorValues);
         }
 
         const mixRow = mixCol.createDiv({ cls: "decisions-overview-mix" });
         for (const entry of ov.appliedEntries.slice(0, 5)) {
           const chip = mixRow.createSpan({ cls: "decisions-overview-mix-item" });
           const sw = chip.createSpan({ cls: "decisions-val-swatch" });
-          sw.style.background = getValueColorVar(entry.label, colorValues, ov.isFlagAbove);
+          sw.style.background = getValueColorVar(entry.label, colorValues);
           chip.createSpan({
             cls: "decisions-overview-mix-val",
-            text: ov.isFlagAbove ? (entry.label === "true" ? "Risk" : "Clear") : entry.label,
+            text: entry.label,
           });
           chip.createSpan({
             cls: "decisions-overview-mix-pct",
@@ -3962,7 +3880,6 @@ export class BulkReviewModal extends Modal {
       for (const { rulesetId, regEv, ev } of evalPairs) {
         const fieldKey = makeOverwriteKey(rulesetId, regEv.field);
         const fieldInfo = this.savedFieldThresholds.get(fieldKey);
-        const isRisk = fieldInfo?.isFlagAbove === true;
         const isMod = this.isFieldThresholdModified(fieldKey);
         const isInlineOpen = this.editingInlineFieldKey === fieldKey;
 
@@ -4006,14 +3923,12 @@ export class BulkReviewModal extends Modal {
 
         if (fieldInfo) {
           const thrPct = Math.round(ev.thresholdUsed * 100);
-          const pillTip = isRisk
-            ? "Risk alert threshold (flag_above) — click to adjust"
-            : fieldInfo.hasCustomThreshold
-              ? "Custom threshold — click to adjust"
-              : "Using ruleset default — click to adjust or override";
+          const pillTip = fieldInfo.hasCustomThreshold
+            ? "Custom threshold — click to adjust"
+            : "Using ruleset default — click to adjust or override";
           const minPill = evalRow.createEl("button", {
             cls: `decisions-min-pill${isMod ? " is-modified" : isInlineOpen ? " is-selected" : ""}`,
-            text: isRisk ? `risk ≥${thrPct}%` : `min ${thrPct}%`,
+            text: `min ${thrPct}%`,
             attr: { type: "button", "aria-label": pillTip },
           });
           minPill.addEventListener("click", () => {
@@ -4031,13 +3946,13 @@ export class BulkReviewModal extends Modal {
         });
 
         if (isInlineOpen && fieldInfo) {
-          const minPct = isRisk ? 5 : 50;
-          const maxPct = isRisk ? 95 : 99;
+          const minPct = 50;
+          const maxPct = 99;
           const curPct = Math.round(this.getEffectiveFieldThreshold(fieldKey) * 100);
           const inlineBar = itemWrap.createDiv({ cls: "decisions-inline-threshold" });
           inlineBar.createSpan({
             cls: "decisions-preview-meta",
-            text: isRisk ? `Alert threshold for ${ev.field}:` : `Min for ${ev.field}:`,
+            text: `Min for ${ev.field}:`,
           });
           const slider = inlineBar.createEl("input", {
             type: "range",
@@ -4058,10 +3973,9 @@ export class BulkReviewModal extends Modal {
           });
           slider.addEventListener("change", () => {
             const nextPct = Number.parseInt(slider.value, 10);
-            const base =
-              !isRisk && !fieldInfo.hasCustomThreshold
-                ? this.thresholdOverrides.get(rulesetId) ?? fieldInfo.value
-                : fieldInfo.value;
+            const base = !fieldInfo.hasCustomThreshold
+              ? this.thresholdOverrides.get(rulesetId) ?? fieldInfo.value
+              : fieldInfo.value;
             if (nextPct === Math.round(base * 100)) {
               this.fieldThresholdOverrides.delete(fieldKey);
             } else {
@@ -4099,7 +4013,7 @@ export class BulkReviewModal extends Modal {
                 fieldKey,
                 {
                   name: fieldInfo.field,
-                  key: isRisk ? "flag_above" : "threshold",
+                  key: "threshold",
                 }
               );
               if (ok) {
@@ -4247,16 +4161,6 @@ export class BulkReviewModal extends Modal {
         },
       });
     }
-    if (this.hasActiveRisk(adjustedItem)) {
-      header.createSpan({
-        cls: "decisions-badge decisions-badge-risk",
-        text: "Risk alert",
-        attr: {
-          "aria-label":
-            "A sensitive-content check crossed its alert threshold and will write true with a flag",
-        },
-      });
-    }
 
     // Inline per-field overwrite checkboxes (when in review_overwrites or overwrite_changed)
     if (this.result.existingMode !== "respect_rules") {
@@ -4296,12 +4200,7 @@ export class BulkReviewModal extends Modal {
           label.createSpan({
             text: `: ${formatFieldChangeLabel(ev, { overwriteSelectable: true })}`,
           });
-          if (isAsymmetricFlagClear(ev)) {
-            label.createSpan({
-              cls: "decisions-preview-meta",
-              text: " (manual clear)",
-            });
-          } else if (ev.detail) {
+          if (ev.detail) {
             label.createSpan({
               cls: "decisions-preview-meta",
               text: ` · ${ev.detail}`,

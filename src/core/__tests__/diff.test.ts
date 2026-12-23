@@ -123,12 +123,12 @@ describe("diff helpers", () => {
               {
                 field: "contains_pii",
                 type: "noul",
-                status: "risk_flagged",
+                status: "apply",
                 proposedValue: true,
                 wouldChange: true,
                 meetsThreshold: true,
-                probabilityOrConfidence: 0.25,
-                thresholdUsed: 0.15,
+                probabilityOrConfidence: 0.9,
+                thresholdUsed: 0.85,
               },
             ],
             usageMetadata: { totalTokenCount: 100 },
@@ -165,7 +165,6 @@ describe("diff helpers", () => {
     expect(stats.totalFieldUpdates).toBe(2);
     expect(stats.totalTagsToAdd).toBe(1);
     expect(stats.filesWithTriage).toBe(1);
-    expect(stats.filesWithRiskFlags).toBe(1);
     expect(stats.totalInputTokens).toBe(180);
     expect(stats.distributions.find((d) => d.field === "primary_theme")?.counts).toEqual([
       { label: "work", count: 1 },
@@ -302,13 +301,12 @@ describe("diff helpers", () => {
     });
   });
 
-  it("applies write_flags, skip_flags, and apply_best_guess while keeping risk alerts and existing fill_if_empty intact", () => {
+  it("applies write_flags, skip_flags, and apply_best_guess while keeping existing fill_if_empty intact", () => {
     const plan = makePlan({
-      fieldPatches: { rating: 5, contains_pii: true },
+      fieldPatches: { rating: 5 },
       triageSuggestions: [
         "exercise: false (p(true)=0.32, conf=0.68)",
         "existing_note: work (0.55) vs personal (0.40)",
-        "contains_pii: flagged (p=0.22 >= 0.15)",
       ],
       fieldEvaluations: [
         {
@@ -347,40 +345,27 @@ describe("diff helpers", () => {
           thresholdUsed: 0.75,
           triageMessage: "existing_note: work (0.55) vs personal (0.40)",
         },
-        {
-          field: "contains_pii",
-          type: "noul",
-          status: "risk_flagged",
-          writeMode: "update",
-          proposedValue: true,
-          wouldChange: true,
-          meetsThreshold: true,
-          probabilityOrConfidence: 0.22,
-          thresholdUsed: 0.15,
-          triageMessage: "contains_pii: flagged (p=0.22 >= 0.15)",
-        },
       ],
     });
 
     // write_flags returns plan untouched
     expect(applyTriageMode([plan], "write_flags")[0]).toBe(plan);
 
-    // skip_flags strips low-conf messages, leaves fields blank, keeps risk alert
+    // skip_flags strips low-conf messages and leaves fields blank
     const [skipped] = applyTriageMode([plan], "skip_flags");
-    expect(skipped.fieldPatches).toEqual({ rating: 5, contains_pii: true });
-    expect(skipped.triageSuggestions).toEqual(["contains_pii: flagged (p=0.22 >= 0.15)"]);
+    expect(skipped.fieldPatches).toEqual({ rating: 5 });
+    expect(skipped.triageSuggestions).toEqual([]);
     expect(skipped.fieldEvaluations.find((e) => e.field === "exercise")?.triageSkipped).toBe(true);
     const skippedStats = summarizeBulkDryRun([{ plans: [skipped] }]);
     expect(skippedStats.filesWithTriage).toBe(0);
-    expect(skippedStats.filesWithRiskFlags).toBe(1);
     expect(skippedStats.distributions.find((d) => d.field === "exercise")?.counts).toEqual([
       { label: "(skipped)", count: 1 },
     ]);
 
-    // apply_best_guess writes empty uncertain fields, protects existing fill_if_empty, keeps risk alert
+    // apply_best_guess writes empty uncertain fields and protects existing fill_if_empty
     const [guessed] = applyTriageMode([plan], "apply_best_guess");
-    expect(guessed.fieldPatches).toEqual({ rating: 5, contains_pii: true, exercise: false });
-    expect(guessed.triageSuggestions).toEqual(["contains_pii: flagged (p=0.22 >= 0.15)"]);
+    expect(guessed.fieldPatches).toEqual({ rating: 5, exercise: false });
+    expect(guessed.triageSuggestions).toEqual([]);
     expect(guessed.fieldEvaluations.find((e) => e.field === "exercise")?.appliedBestGuess).toBe(true);
     expect(guessed.fieldEvaluations.find((e) => e.field === "existing_note")?.triageSkipped).toBe(true);
 
@@ -392,9 +377,7 @@ describe("diff helpers", () => {
     const [defaultApplied] = applyDefaultTriageModes([
       { ...plan, defaultTriageMode: "skip_flags" },
     ]);
-    expect(defaultApplied.triageSuggestions).toEqual([
-      "contains_pii: flagged (p=0.22 >= 0.15)",
-    ]);
+    expect(defaultApplied.triageSuggestions).toEqual([]);
   });
 
   it("sorts numeric distributions ascending and classifies display labels", () => {
@@ -439,10 +422,6 @@ describe("diff helpers", () => {
     expect(classifyDistributionEntry("(skipped)")).toEqual({
       displayLabel: "Skipped",
       kind: "skip",
-    });
-    expect(classifyDistributionEntry("(risk: true)")).toEqual({
-      displayLabel: "Risk: true",
-      kind: "risk",
     });
     expect(classifyDistributionEntry("5")).toEqual({
       displayLabel: "5",
@@ -523,11 +502,11 @@ describe("diff helpers", () => {
     ]);
   });
 
-  it("re-gates thresholds up and down while protecting flag_above and custom thresholds", () => {
+  it("re-gates thresholds up and down while protecting custom thresholds", () => {
     const plan = makePlan({
       rulesetId: "daily",
       rulesetThreshold: 0.75,
-      fieldPatches: { rating: 5, contains_pii: true, custom_field: "yes" },
+      fieldPatches: { rating: 5, custom_field: "yes" },
       triageSuggestions: ["exercise: false (p(true)=0.32, conf=0.68)"],
       fieldEvaluations: [
         {
@@ -555,19 +534,6 @@ describe("diff helpers", () => {
           triageMessage: "exercise: false (p(true)=0.32, conf=0.68)",
         },
         {
-          field: "contains_pii",
-          type: "noul",
-          status: "risk_flagged",
-          writeMode: "update",
-          isFlagAbove: true,
-          proposedValue: true,
-          wouldChange: true,
-          meetsThreshold: true,
-          probabilityOrConfidence: 0.22,
-          thresholdUsed: 0.15,
-          triageMessage: "contains_pii: flagged (p=0.22 >= 0.15)",
-        },
-        {
           field: "custom_field",
           type: "choice",
           status: "apply",
@@ -582,7 +548,7 @@ describe("diff helpers", () => {
       ],
     });
 
-    // Lower threshold to 0.65: exercise promotes to apply; risk & custom untouched
+    // Lower threshold to 0.65: exercise promotes to apply; custom untouched
     const [lowered] = applyThresholdOverride(
       [plan],
       new Map([["daily", 0.65]]),
@@ -591,13 +557,11 @@ describe("diff helpers", () => {
     expect(lowered.fieldPatches).toEqual({
       rating: 5,
       exercise: false,
-      contains_pii: true,
       custom_field: "yes",
     });
-    expect(lowered.triageSuggestions).toEqual(["contains_pii: flagged (p=0.22 >= 0.15)"]);
+    expect(lowered.triageSuggestions).toEqual([]);
     expect(lowered.fieldEvaluations[1].thresholdUsed).toBe(0.65);
-    expect(lowered.fieldEvaluations[2].thresholdUsed).toBe(0.15);
-    expect(lowered.fieldEvaluations[3].thresholdUsed).toBe(0.5);
+    expect(lowered.fieldEvaluations[2].thresholdUsed).toBe(0.5);
 
     // Raise threshold to 0.85: rating drops to triage with a generated message; custom stays applied
     const [raised] = applyThresholdOverride(
@@ -605,22 +569,18 @@ describe("diff helpers", () => {
       new Map([["daily", 0.85]]),
       "respect_rules"
     );
-    expect(raised.fieldPatches).toEqual({ contains_pii: true, custom_field: "yes" });
+    expect(raised.fieldPatches).toEqual({ custom_field: "yes" });
     expect(raised.fieldEvaluations[0].status).toBe("triage");
     expect(raised.triageSuggestions.some((s) => s.startsWith("rating: 5"))).toBe(true);
     expect(raised.triageSuggestions.some((s) => s.startsWith("exercise:"))).toBe(true);
-    expect(raised.triageSuggestions.some((s) => s.startsWith("contains_pii:"))).toBe(true);
   });
 
-  it("supports per-field threshold overrides for custom thresholds and flag_above risk checks", () => {
+  it("supports per-field threshold overrides for custom thresholds", () => {
     const plan = makePlan({
       rulesetId: "daily",
       rulesetThreshold: 0.85,
-      fieldPatches: { rating: 5, contains_pii: true },
-      triageSuggestions: [
-        "meditation: false (p(true)=0.39, conf=0.61)",
-        "contains_pii: flagged (p=0.22 >= 0.15)",
-      ],
+      fieldPatches: { rating: 5 },
+      triageSuggestions: ["meditation: false (p(true)=0.39, conf=0.61)"],
       fieldEvaluations: [
         {
           field: "rating",
@@ -647,26 +607,11 @@ describe("diff helpers", () => {
           detail: "p(true)=0.39, conf=0.61",
           triageMessage: "meditation: false (p(true)=0.39, conf=0.61)",
         },
-        {
-          field: "contains_pii",
-          type: "noul",
-          status: "risk_flagged",
-          writeMode: "update",
-          isFlagAbove: true,
-          proposedValue: true,
-          wouldChange: true,
-          meetsThreshold: true,
-          probabilityOrConfidence: 0.22,
-          thresholdUsed: 0.15,
-          detail: "p(true)=0.22, thr=0.15",
-          triageMessage: "contains_pii: flagged (p=0.22 >= 0.15)",
-        },
       ],
     });
 
     const fieldOverrides = new Map<string, number>([
       [makeOverwriteKey("daily", "meditation"), 0.6],
-      [makeOverwriteKey("daily", "contains_pii"), 0.3],
     ]);
 
     const [updated] = applyThresholdOverride(
@@ -676,22 +621,15 @@ describe("diff helpers", () => {
       fieldOverrides
     );
 
-    // meditation promoted despite hasCustomThreshold; rating untouched; contains_pii unflagged to false
+    // meditation promoted despite hasCustomThreshold; rating untouched
     expect(updated.fieldPatches).toEqual({
       rating: 5,
       meditation: false,
-      contains_pii: false,
     });
     expect(updated.fieldEvaluations[1]).toMatchObject({
       status: "apply",
       meetsThreshold: true,
       thresholdUsed: 0.6,
-    });
-    expect(updated.fieldEvaluations[2]).toMatchObject({
-      status: "apply",
-      proposedValue: false,
-      meetsThreshold: false,
-      thresholdUsed: 0.3,
     });
     expect(updated.triageSuggestions).toEqual([]);
   });
@@ -854,7 +792,6 @@ describe("diff helpers", () => {
         pct: 100,
         exactPct: 100,
         guessCount: 1,
-        isRisk: false,
       },
     ]);
   });

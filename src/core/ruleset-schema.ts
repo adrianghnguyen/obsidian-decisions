@@ -345,16 +345,13 @@ function validateFieldRule(
     }
   }
 
-  if (type === "noul") {
-    let flagAbove: number | undefined;
-    if (raw.flag_above !== undefined) {
-      if (!isProbability(raw.flag_above)) {
-        errors.push(`${path}.flag_above must be a number between 0 and 1.`);
-      } else {
-        flagAbove = raw.flag_above;
-      }
-    }
+  if (raw.flag_above !== undefined) {
+    errors.push(
+      `${path}.flag_above is no longer supported; use threshold with standard noul evaluation instead.`
+    );
+  }
 
+  if (type === "noul") {
     let criteria: NoulFieldRule["criteria"];
     if (raw.criteria !== undefined) {
       if (!isRecord(raw.criteria)) {
@@ -384,7 +381,6 @@ function validateFieldRule(
       instructions: typeof raw.instructions === "string" ? raw.instructions.trim() : "",
       write_mode: writeMode,
       threshold,
-      flag_above: flagAbove,
       criteria,
     } satisfies NoulFieldRule;
   }
@@ -820,18 +816,17 @@ export function parseRulesetDocument(
 }
 
 /**
- * Surgically updates `auto_apply_threshold` (or a specific field's `threshold`
- * / `flag_above`) for `rulesetId` inside a raw YAML ruleset file or a Markdown
- * note's matching fenced YAML block (or frontmatter), preserving surrounding
- * prose, comments, and sibling rulesets. Re-validates the full document before
- * returning.
+ * Surgically updates `auto_apply_threshold` (or a specific field's `threshold`)
+ * for `rulesetId` inside a raw YAML ruleset file or a Markdown note's matching
+ * fenced YAML block (or frontmatter), preserving surrounding prose, comments,
+ * and sibling rulesets. Re-validates the full document before returning.
  */
 export function updateRulesetThresholdInDocument(
   content: string,
   rulesetId: string,
   newThreshold: number,
   filePath?: string,
-  field?: { name: string; key: "threshold" | "flag_above" }
+  field?: { name: string; key: "threshold" }
 ): { updated: string; changed: boolean; errors: string[] } {
   const rounded = Math.round(newThreshold * 100) / 100;
   if (!isProbability(rounded)) {

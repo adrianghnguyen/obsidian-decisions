@@ -569,7 +569,7 @@ other:
     expect(missingRes.errors[0]).toContain("not found");
   });
 
-  it("updates per-field threshold and flag_above in Markdown and raw YAML while preserving comments", () => {
+  it("updates per-field threshold in Markdown and raw YAML while preserving comments", () => {
     const md = `# Rules
 
 Intro prose.
@@ -584,10 +584,6 @@ daily:
       type: noul
       threshold: 0.9 # strict
       instructions: "Meditated?"
-    contains_pii:
-      type: noul
-      flag_above: 0.15
-      instructions: "Contains PII?"
 \`\`\`
 `;
 
@@ -605,22 +601,8 @@ daily:
     expect(updatedMed.updated).toContain("threshold: 0.62");
     expect(updatedMed.updated).toContain("auto_apply_threshold: 0.85");
 
-    const updatedPii = updateRulesetThresholdInDocument(
-      updatedMed.updated,
-      "daily",
-      0.25,
-      "decision-plugin.md",
-      { name: "contains_pii", key: "flag_above" }
-    );
-    expect(updatedPii.errors).toEqual([]);
-    expect(updatedPii.changed).toBe(true);
-    expect(updatedPii.updated).toContain("flag_above: 0.25");
-
-    const parsed = parseRulesetDocument(updatedPii.updated, "decision-plugin.md").config;
+    const parsed = parseRulesetDocument(updatedMed.updated, "decision-plugin.md").config;
     expect(parsed?.rulesets.daily.fields.meditation.threshold).toBe(0.62);
-    expect(
-      (parsed?.rulesets.daily.fields.contains_pii as { flag_above?: number }).flag_above
-    ).toBe(0.25);
 
     // Missing field error
     const missingField = updateRulesetThresholdInDocument(

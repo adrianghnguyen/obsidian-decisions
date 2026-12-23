@@ -37,7 +37,6 @@ export interface BulkSummaryStats {
   totalFieldUpdates: number;
   totalTagsToAdd: number;
   filesWithTriage: number;
-  filesWithRiskFlags: number;
   totalInputTokens: number;
   distributions: BulkFieldDistribution[];
 }
@@ -193,7 +192,7 @@ export function buildFrontmatterDiff(
   return lines;
 }
 
-export type DistributionEntryKind = "value" | "triage" | "skip" | "risk";
+export type DistributionEntryKind = "value" | "triage" | "skip";
 
 export function classifyDistributionEntry(label: string): {
   displayLabel: string;
@@ -204,10 +203,6 @@ export function classifyDistributionEntry(label: string): {
   }
   if (label === "(skipped)") {
     return { displayLabel: "Skipped", kind: "skip" };
-  }
-  const riskMatch = label.match(/^\(risk:\s*(.*)\)$/);
-  if (riskMatch) {
-    return { displayLabel: `Risk: ${riskMatch[1]}`, kind: "risk" };
   }
   return { displayLabel: label, kind: "value" };
 }
@@ -250,7 +245,6 @@ export function summarizeBulkDryRun(
   let totalFieldUpdates = 0;
   let totalTagsToAdd = 0;
   let filesWithTriage = 0;
-  let filesWithRiskFlags = 0;
   let totalInputTokens = 0;
 
   const distMap = new Map<string, Map<string, number>>();
@@ -267,7 +261,6 @@ export function summarizeBulkDryRun(
   for (const item of items) {
     let modifiesFile = false;
     let hasTriage = false;
-    let hasRisk = false;
 
     for (const plan of item.plans) {
       const fieldCount = Object.keys(plan.fieldPatches).length;
@@ -285,9 +278,6 @@ export function summarizeBulkDryRun(
       for (const ev of plan.fieldEvaluations) {
         if (ev.status === "apply") {
           recordDist(ev.field, String(ev.proposedValue));
-        } else if (ev.status === "risk_flagged") {
-          hasRisk = true;
-          recordDist(ev.field, `(risk: ${String(ev.proposedValue)})`);
         } else if (ev.status === "triage") {
           if (ev.triageSkipped) {
             recordDist(ev.field, "(skipped)");
@@ -301,7 +291,6 @@ export function summarizeBulkDryRun(
 
     if (modifiesFile) filesToModify += 1;
     if (hasTriage) filesWithTriage += 1;
-    if (hasRisk) filesWithRiskFlags += 1;
   }
 
   const distributions: BulkFieldDistribution[] = Array.from(distMap.entries())
@@ -319,7 +308,6 @@ export function summarizeBulkDryRun(
     totalFieldUpdates,
     totalTagsToAdd,
     filesWithTriage,
-    filesWithRiskFlags,
     totalInputTokens,
     distributions,
   };
@@ -344,7 +332,6 @@ export function renderBulkDryRunMarkdownReport(
   lines.push(`- **Field updates:** ${stats.totalFieldUpdates}`);
   lines.push(`- **Tags to append:** ${stats.totalTagsToAdd}`);
   lines.push(`- **Files with triage items:** ${stats.filesWithTriage}`);
-  lines.push(`- **Files with risk flags:** ${stats.filesWithRiskFlags}`);
   lines.push(`- **Input tokens:** ${stats.totalInputTokens}`);
   if ((options?.remainingAfterCap ?? 0) > 0) {
     lines.push(
@@ -455,7 +442,7 @@ export function summarizeFieldEvaluations(
       }
       if (ev.status === "triage") {
         triage += 1;
-      } else if (ev.status === "apply" || ev.status === "risk_flagged") {
+      } else if (ev.status === "apply") {
         apply += 1;
       } else if (ev.status === "skip_existing") {
         kept += 1;
@@ -487,7 +474,6 @@ export function applyOverwriteSelections(
 
   return plans.map((plan) => {
     const nextPatches: Record<string, unknown> = { ...plan.fieldPatches };
-    const nextTriage = [...plan.triageSuggestions];
 
     for (const ev of plan.fieldEvaluations) {
       if (!isOverwriteEligibleEvaluation(ev, existingMode)) {
@@ -498,18 +484,12 @@ export function applyOverwriteSelections(
         nextPatches[ev.field] = ev.proposedValue;
       } else {
         delete nextPatches[ev.field];
-        // If a risk_flagged overwrite is unchecked, don't emit its risk triage suggestion
-        if (ev.status === "risk_flagged" && ev.triageMessage) {
-          const idx = nextTriage.indexOf(ev.triageMessage);
-          if (idx >= 0) nextTriage.splice(idx, 1);
-        }
       }
     }
 
     return {
       ...plan,
       fieldPatches: nextPatches,
-      triageSuggestions: nextTriage,
     };
   });
 }
@@ -534,10 +514,10 @@ function buildReGatedTriageMessage(ev: FieldEvaluation): string {
  * confidence threshold overrides with zero API calls.
  *
  * Precedence per field:
- * 1. `fieldThresholdOverrides` (`rulesetId::field`) — overrides standard,
- *    custom-threshold, and `flag_above` risk fields.
+ * 1. `fieldThresholdOverrides` (`rulesetId::field`) — overrides standard and
+ *    custom-threshold fields.
  * 2. `thresholdOverrides` (`rulesetId`) — overrides standard fields that do
- *    not define their own custom YAML `threshold` or `flag_above`.
+ *    not define their own custom YAML `threshold`.
  */
 export function applyThresholdOverride(
   plans: EvaluationPlan[],
@@ -572,124 +552,65 @@ export function applyThresholdOverride(
       if (ev.status !== "missing_answer") {
         const fieldKey = makeOverwriteKey(plan.rulesetId, ev.field);
         const fieldOverride = fieldThresholdOverrides?.get(fieldKey);
+        const rulesetOverride = !ev.hasCustomThreshold
+          ? thresholdOverrides.get(plan.rulesetId)
+          : undefined;
+        const override = fieldOverride ?? rulesetOverride;
 
-        if (fieldOverride !== undefined && ev.isFlagAbove) {
-          const flagged = ev.probabilityOrConfidence >= fieldOverride;
-          const wouldChange = !valuesEqual(ev.existingValue, flagged);
+        if (override !== undefined) {
+          const meetsThreshold = ev.probabilityOrConfidence >= override;
           const hasExisting = isNonEmptyValue(ev.existingValue);
           const writeMode = ev.writeMode ?? "fill_if_empty";
-          const detail = `p(true)=${ev.probabilityOrConfidence.toFixed(2)}, thr=${fieldOverride.toFixed(2)}`;
-          const riskMsg = `${ev.field}: flagged (p=${ev.probabilityOrConfidence.toFixed(2)} >= ${fieldOverride.toFixed(2)})`;
 
           if (writeMode === "fill_if_empty" && hasExisting) {
             if (existingMode === "respect_rules") {
               nextEv = {
                 ...ev,
                 status: "skip_existing",
-                proposedValue: flagged,
-                wouldChange,
-                meetsThreshold: flagged,
-                thresholdUsed: fieldOverride,
-                detail,
+                meetsThreshold,
+                thresholdUsed: override,
                 triageMessage: undefined,
               };
-            } else if (!wouldChange) {
+            } else if (!ev.wouldChange) {
               nextEv = {
                 ...ev,
                 status: "skip_existing",
-                proposedValue: flagged,
-                wouldChange: false,
-                meetsThreshold: flagged,
-                thresholdUsed: fieldOverride,
-                detail,
+                meetsThreshold,
+                thresholdUsed: override,
+                triageMessage: undefined,
+              };
+            } else if (meetsThreshold) {
+              nextEv = {
+                ...ev,
+                status: "apply",
+                meetsThreshold: true,
+                thresholdUsed: override,
                 triageMessage: undefined,
               };
             } else {
               nextEv = {
                 ...ev,
-                status: flagged ? "risk_flagged" : "skip_existing",
-                proposedValue: flagged,
-                wouldChange: true,
-                meetsThreshold: flagged,
-                thresholdUsed: fieldOverride,
-                detail,
-                triageMessage: flagged ? riskMsg : undefined,
+                status: "triage",
+                meetsThreshold: false,
+                thresholdUsed: override,
+                triageMessage: undefined,
               };
             }
           } else {
             nextEv = {
               ...ev,
-              status: flagged ? "risk_flagged" : "apply",
-              proposedValue: flagged,
-              wouldChange,
-              meetsThreshold: flagged,
-              thresholdUsed: fieldOverride,
-              detail,
-              triageMessage: flagged ? riskMsg : undefined,
+              status: meetsThreshold ? "apply" : "triage",
+              meetsThreshold,
+              thresholdUsed: override,
+              triageMessage: meetsThreshold
+                ? undefined
+                : ev.triageMessage ?? buildReGatedTriageMessage(ev),
             };
-          }
-        } else {
-          const rulesetOverride =
-            !ev.isFlagAbove && !ev.hasCustomThreshold
-              ? thresholdOverrides.get(plan.rulesetId)
-              : undefined;
-          const override = fieldOverride ?? rulesetOverride;
-
-          if (override !== undefined) {
-            const meetsThreshold = ev.probabilityOrConfidence >= override;
-            const hasExisting = isNonEmptyValue(ev.existingValue);
-            const writeMode = ev.writeMode ?? "fill_if_empty";
-
-            if (writeMode === "fill_if_empty" && hasExisting) {
-              if (existingMode === "respect_rules") {
-                nextEv = {
-                  ...ev,
-                  status: "skip_existing",
-                  meetsThreshold,
-                  thresholdUsed: override,
-                  triageMessage: undefined,
-                };
-              } else if (!ev.wouldChange) {
-                nextEv = {
-                  ...ev,
-                  status: "skip_existing",
-                  meetsThreshold,
-                  thresholdUsed: override,
-                  triageMessage: undefined,
-                };
-              } else if (meetsThreshold) {
-                nextEv = {
-                  ...ev,
-                  status: "apply",
-                  meetsThreshold: true,
-                  thresholdUsed: override,
-                  triageMessage: undefined,
-                };
-              } else {
-                nextEv = {
-                  ...ev,
-                  status: "triage",
-                  meetsThreshold: false,
-                  thresholdUsed: override,
-                  triageMessage: undefined,
-                };
-              }
-            } else {
-              nextEv = {
-                ...ev,
-                status: meetsThreshold ? "apply" : "triage",
-                meetsThreshold,
-                thresholdUsed: override,
-                triageMessage: meetsThreshold
-                  ? undefined
-                  : ev.triageMessage ?? buildReGatedTriageMessage(ev),
-              };
-            }
           }
         }
       }
 
-      if (nextEv.status === "apply" || nextEv.status === "risk_flagged") {
+      if (nextEv.status === "apply") {
         nextPatches[nextEv.field] = nextEv.proposedValue;
       } else if (
         existingMode === "respect_rules" &&
@@ -720,7 +641,7 @@ export function applyThresholdOverride(
 
 /**
  * Produces shallow-cloned EvaluationPlans applying a TriageMode to low-confidence
- * (`status === "triage"`) fields while preserving asymmetric `risk_flagged` alerts.
+ * (`status === "triage"`) fields.
  * Optional `acceptedGuessKeys` (`rulesetId::field`) promotes individual uncertain
  * fields even when `mode` is `"skip_flags"` or `"write_flags"`.
  */
@@ -789,7 +710,6 @@ export interface FieldOverviewValueEntry {
   pct: number;
   exactPct: number;
   guessCount: number;
-  isRisk: boolean;
 }
 
 export interface BulkFieldOverview {
@@ -797,7 +717,6 @@ export interface BulkFieldOverview {
   rulesetId: string;
   field: string;
   description?: string;
-  isFlagAbove: boolean;
   hasCustomThreshold: boolean;
   eligibleCount: number;
   alreadyFilledCount: number;
@@ -806,7 +725,6 @@ export interface BulkFieldOverview {
   writtenCount: number;
   belowCount: number;
   flaggedCount: number;
-  riskFlaggedCount: number;
   coveragePct: number;
   appliedEntries: FieldOverviewValueEntry[];
   distinctProposedValues: string[];
@@ -868,7 +786,6 @@ export function summarizeBulkFieldOverviews(
     rulesetId: string;
     field: string;
     description?: string;
-    isFlagAbove: boolean;
     hasCustomThreshold: boolean;
     eligibleCount: number;
     alreadyFilledCount: number;
@@ -877,10 +794,8 @@ export function summarizeBulkFieldOverviews(
     writtenCount: number;
     belowCount: number;
     flaggedCount: number;
-    riskFlaggedCount: number;
     appliedCounts: Map<string, number>;
     guessCounts: Map<string, number>;
-    riskLabels: Set<string>;
     proposedSet: Set<string>;
   }
 
@@ -898,7 +813,6 @@ export function summarizeBulkFieldOverviews(
         rulesetId,
         field: ev.field,
         ...(ev.description ? { description: ev.description } : {}),
-        isFlagAbove: ev.isFlagAbove === true,
         hasCustomThreshold: ev.hasCustomThreshold === true,
         eligibleCount: 0,
         alreadyFilledCount: 0,
@@ -907,16 +821,13 @@ export function summarizeBulkFieldOverviews(
         writtenCount: 0,
         belowCount: 0,
         flaggedCount: 0,
-        riskFlaggedCount: 0,
         appliedCounts: new Map<string, number>(),
         guessCounts: new Map<string, number>(),
-        riskLabels: new Set<string>(),
         proposedSet: new Set<string>(),
       };
       map.set(key, entry);
     } else {
       if (!entry.description && ev.description) entry.description = ev.description;
-      if (ev.isFlagAbove) entry.isFlagAbove = true;
       if (ev.hasCustomThreshold) entry.hasCustomThreshold = true;
     }
     return entry;
@@ -957,10 +868,6 @@ export function summarizeBulkFieldOverviews(
               writtenLabel,
               (entry.guessCounts.get(writtenLabel) ?? 0) + 1
             );
-          } else if (ev.status === "risk_flagged") {
-            entry.confidentCount += 1;
-            entry.riskFlaggedCount += 1;
-            entry.riskLabels.add(writtenLabel);
           } else {
             entry.confidentCount += 1;
           }
@@ -991,7 +898,6 @@ export function summarizeBulkFieldOverviews(
         pct: Math.round(exactPct),
         exactPct,
         guessCount: entry.guessCounts.get(label) ?? 0,
-        isRisk: entry.isFlagAbove && entry.riskLabels.has(label),
       };
     });
 
@@ -1016,7 +922,6 @@ export function summarizeBulkFieldOverviews(
       rulesetId: entry.rulesetId,
       field: entry.field,
       ...(entry.description ? { description: entry.description } : {}),
-      isFlagAbove: entry.isFlagAbove,
       hasCustomThreshold: entry.hasCustomThreshold,
       eligibleCount: entry.eligibleCount,
       alreadyFilledCount: entry.alreadyFilledCount,
@@ -1025,7 +930,6 @@ export function summarizeBulkFieldOverviews(
       writtenCount: entry.writtenCount,
       belowCount: entry.belowCount,
       flaggedCount: entry.flaggedCount,
-      riskFlaggedCount: entry.riskFlaggedCount,
       coveragePct,
       appliedEntries: rawEntries,
       distinctProposedValues: sortFieldValueLabels(Array.from(entry.proposedSet)),

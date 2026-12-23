@@ -318,18 +318,6 @@ my-ruleset:
     false_description: "Pure reference, reflection, or only completed items"`,
   },
   {
-    id: "risk",
-    label: "Risk alert",
-    summary: "Asymmetric Yes / No check that flags a note whenever probability crosses flag_above.",
-    pasteHint: "Paste indented under fields: inside a ruleset.",
-    kind: "field",
-    yaml: `contains_pii:
-  type: noul
-  write_mode: update
-  flag_above: 0.15
-  instructions: "Does this note contain personal identifiers, passwords, or private account details?"`,
-  },
-  {
     id: "choice",
     label: "Choice",
     summary: "Pick one label from a fixed list of named categories with rubric descriptions.",

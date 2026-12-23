@@ -94,27 +94,27 @@ publish-guard:
   fields:
     contains_pii:
       type: noul
-      flag_above: 0.15
+      threshold: 0.85
       write_mode: update
       instructions: "Contains personal addresses, phone numbers, emails, or financial/medical details?"
     mentions_private_names:
       type: noul
-      flag_above: 0.20
+      threshold: 0.85
       write_mode: update
       instructions: "Names private individuals (colleagues, friends, family) in non-public context?"
     work_confidential:
       type: noul
-      flag_above: 0.15
+      threshold: 0.85
       write_mode: update
       instructions: "Contains internal employer metrics, unreleased plans, or proprietary details?"
     contains_secrets:
       type: noul
-      flag_above: 0.10
+      threshold: 0.85
       write_mode: update
       instructions: "Looks like an API key, token, password, or private URL?"
     has_broken_private_context:
       type: noul
-      flag_above: 0.70
+      threshold: 0.85
       write_mode: update
       instructions: "Relies on unexplained private wikilinks or TODOs that would confuse outside readers?"
 ```
