@@ -216,28 +216,35 @@ export function renderRulesetPanel(
         }
       }
 
-      // Secondary line: prerequisite hint, exact skip detail, or glob
-      const topBlocker = status.blockedByPrerequisites?.[0];
+      // Secondary line: always preserve active note's own skip detail, or glob
+      const blockers = status.blockedByPrerequisites ?? [];
+      const topBlocker = blockers[0];
       const isNeedsBackfillCard =
         (status.eligibleCount ?? 0) === 0 && Boolean(topBlocker);
-      const detailText = isNeedsBackfillCard && topBlocker
-        ? `${topBlocker.blockedNoteCount} ${
-            topBlocker.blockedNoteCount === 1 ? "note" : "notes"
-          } missing fields from ${topBlocker.rulesetId}`
-        : (status.activeState === "filtered_out" || status.activeState === "opt_out") &&
-            status.activeDetail
-          ? `Skipped: ${status.activeDetail}`
-          : status.glob;
+      const activeIsSkipped =
+        (status.activeState === "filtered_out" || status.activeState === "opt_out") &&
+        Boolean(status.activeDetail);
+      const detailText = activeIsSkipped
+        ? `This note: ${status.activeDetail}`
+        : status.glob;
       card.createDiv({
-        cls: `decisions-ruleset-detail ${
-          isNeedsBackfillCard ||
-          status.activeState === "filtered_out" ||
-          status.activeState === "opt_out"
-            ? "is-filtered"
-            : ""
-        }`,
+        cls: `decisions-ruleset-detail ${activeIsSkipped ? "is-filtered" : ""}`,
         text: detailText,
       });
+
+      // Dedicated vault-wide backfill hint line (visible without hover, works on mobile)
+      if (blockers.length > 0 && topBlocker) {
+        const producersLabel = blockers.map((b) => b.rulesetId).join(", ");
+        const totalWaiting = new Set(blockers.flatMap((b) => b.blockedPaths)).size ||
+          topBlocker.blockedNoteCount;
+        const prefix = isNeedsBackfillCard ? "" : "more ";
+        card.createDiv({
+          cls: "decisions-ruleset-backfill-hint",
+          text: `${totalWaiting} ${prefix}${
+            totalWaiting === 1 ? "note needs" : "notes need"
+          } ${producersLabel}`,
+        });
+      }
 
       // Action buttons
       const rowActions = card.createDiv({ cls: "decisions-ruleset-actions" });
@@ -272,6 +279,10 @@ export function renderRulesetPanel(
           text: "Preview anyway",
           cls: "decisions-btn-ghost",
         });
+        forceBtn.setAttr(
+          "title",
+          "Run a preview ignoring where/exclude filters on this note"
+        );
         forceBtn.addEventListener("click", () => {
           closePanel();
           actions.onForcePreviewActive(status.rulesetId);

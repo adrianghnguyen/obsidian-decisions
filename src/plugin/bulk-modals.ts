@@ -1,5 +1,8 @@
 import { Modal, Notice, Setting, ToggleComponent, setIcon, type App } from "obsidian";
-import { findDownstreamRulesets } from "../core/dependencies";
+import {
+  findDownstreamRulesets,
+  resolveRulesetDependencies,
+} from "../core/dependencies";
 import {
   applyOverwriteSelections,
   applyThresholdOverride,
@@ -81,6 +84,8 @@ export interface BulkRunOptions {
   skipDryRun?: boolean;
   /** Downstream ruleset to offer a 1-click continuation to after applying this upstream backfill. */
   returnToRulesetId?: string;
+  /** Optional path scope for upstream prerequisite runs so Stage 1 only processes notes waiting on downstream. */
+  onlyPaths?: ReadonlySet<string>;
   /** When set, runs multiple rulesets sequentially in topological stage order. */
   chainedStageOrder?: string[];
 }
@@ -184,6 +189,8 @@ export class BulkRunConfigModal extends Modal {
 
   private selectedRulesetId = "";
   private returnToRulesetId?: string;
+  private includePrerequisite = false;
+  private includePrerequisiteTouched = false;
   private selectedField = "";
   private selectedLimit: number;
   private randomize = false;
@@ -267,13 +274,16 @@ export class BulkRunConfigModal extends Modal {
 
   private render(): void {
     const { contentEl, modalEl } = this;
-    modalEl.addClass("decisions-bulk-modal");
+    modalEl.addClass("decisions-bulk-modal", "is-config");
+    contentEl.addClass("decisions-bulk-modal-content");
     contentEl.empty();
 
     const title = this.selectedRulesetId
       ? `Bulk classify — ${this.selectedRulesetId}`
       : "Bulk classify notes";
-    contentEl.createEl("h2", { text: title });
+    contentEl.createEl("h2", { cls: "decisions-bulk-modal-title", text: title });
+
+    const bodyEl = contentEl.createDiv({ cls: "decisions-bulk-modal-body" });
 
     if (
       this.returnToRulesetId &&
@@ -281,7 +291,7 @@ export class BulkRunConfigModal extends Modal {
       this.returnToRulesetId in this.config.rulesets
     ) {
       const targetId = this.returnToRulesetId;
-      const ctxBanner = contentEl.createDiv({
+      const ctxBanner = bodyEl.createDiv({
         cls: "decisions-backfill-context-banner",
       });
       ctxBanner.createSpan({
@@ -294,6 +304,7 @@ export class BulkRunConfigModal extends Modal {
       backBtn.addEventListener("click", () => {
         this.selectedRulesetId = targetId;
         this.returnToRulesetId = undefined;
+        this.includePrerequisiteTouched = false;
         this.selectedField = "";
         if (!this.triageModeTouched) {
           this.triageMode = this.resolveInitialTriageMode(targetId);
@@ -315,22 +326,39 @@ export class BulkRunConfigModal extends Modal {
         onlyField: this.selectedField || undefined,
       }
     );
-    const funnel = contentEl.createDiv({ cls: "decisions-preflight-funnel" });
+
+    const hasPrereqBlockers =
+      Boolean(this.selectedRulesetId) && preflight.blockedByPrerequisites.length > 0;
+    if (!this.includePrerequisiteTouched) {
+      this.includePrerequisite = hasPrereqBlockers && preflight.eligible === 0;
+    } else if (!hasPrereqBlockers) {
+      this.includePrerequisite = false;
+    }
+
+    const scopedBlockedPaths = new Set<string>();
+    for (const b of preflight.blockedByPrerequisites) {
+      for (const p of b.blockedPaths) {
+        scopedBlockedPaths.add(p);
+      }
+    }
+    const prereqBlockedCount = scopedBlockedPaths.size;
+    const topBlocker = preflight.blockedByPrerequisites[0];
+
+    const funnel = bodyEl.createDiv({ cls: "decisions-preflight-funnel" });
     const headlineRow = funnel.createDiv({ cls: "decisions-preflight-headline" });
     const isForceOrField = this.force || Boolean(this.selectedField);
-    const topBlocker = preflight.blockedByPrerequisites[0];
     let primaryText: string;
     let isUpToDateHeadline = false;
     if (preflight.eligible === 0) {
-      if (topBlocker) {
-        primaryText = `0 ready · ${topBlocker.blockedNoteCount} waiting on prerequisite`;
+      if (prereqBlockedCount > 0) {
+        primaryText = `0 ready · ${prereqBlockedCount} waiting on prerequisite`;
       } else if (preflight.totalGlobMatched > 0) {
-        primaryText = `0 ready · ${preflight.totalGlobMatched} excluded`;
+        primaryText = `0 ready · ${preflight.totalGlobMatched} disqualified`;
       } else {
         primaryText = "No matching notes";
       }
     } else if (preflight.pending === 0) {
-      primaryText = `All ${preflight.eligible} matching ${preflight.eligible === 1 ? "note is" : "notes are"} up to date`;
+      primaryText = `All ${preflight.eligible} ready ${preflight.eligible === 1 ? "note is" : "notes are"} up to date`;
       isUpToDateHeadline = true;
     } else if (isForceOrField) {
       primaryText = `${preflight.pending} ${preflight.pending === 1 ? "note" : "notes"} selected to check`;
@@ -348,9 +376,13 @@ export class BulkRunConfigModal extends Modal {
             0,
             preflight.upToDate - (this.includeMissingFields ? preflight.missingFields : 0)
           );
+      const globSuffix =
+        preflight.totalGlobMatched > preflight.eligible
+          ? ` · ${preflight.totalGlobMatched} matched glob`
+          : "";
       const submetaText = isForceOrField
-        ? `${preflight.eligible} matching`
-        : `${upToDateShown} up to date · ${preflight.eligible} matching`;
+        ? `${preflight.eligible} ready${globSuffix}`
+        : `${upToDateShown} up to date · ${preflight.eligible} ready${globSuffix}`;
       headlineRow.createDiv({
         cls: "decisions-preflight-submeta",
         text: submetaText,
@@ -394,20 +426,22 @@ export class BulkRunConfigModal extends Modal {
 
     const totalExcluded =
       preflight.filteredOut + preflight.outsideTimeRange + preflight.optOut;
-    const prereqBlockedCount = topBlocker?.blockedNoteCount ?? 0;
     const otherExcludedCount = Math.max(0, totalExcluded - prereqBlockedCount);
-    if (prereqBlockedCount > 0) {
+    if (prereqBlockedCount > 0 && topBlocker) {
+      const producerList = preflight.blockedByPrerequisites
+        .map((b) => `${b.rulesetId} (${b.missingFields.join(", ")})`)
+        .join("; ");
       pills.push({
         text: `${prereqBlockedCount} waiting on prerequisite`,
         cls: "decisions-preflight-pill is-prereq",
-        title: `Missing fields produced by ${topBlocker.rulesetId}: ${topBlocker.missingFields.join(", ")}`,
+        title: `Missing fields produced by ${producerList}`,
       });
     }
     if (otherExcludedCount > 0) {
       const excludedParts: string[] = [];
       const nonPrereqFiltered = Math.max(0, preflight.filteredOut - prereqBlockedCount);
       if (nonPrereqFiltered > 0) {
-        excludedParts.push(`${nonPrereqFiltered} filtered out`);
+        excludedParts.push(`${nonPrereqFiltered} failed filter`);
       }
       if (preflight.outsideTimeRange > 0) {
         excludedParts.push(`${preflight.outsideTimeRange} outside time range`);
@@ -416,7 +450,7 @@ export class BulkRunConfigModal extends Modal {
         excludedParts.push(`${preflight.optOut} opted out`);
       }
       pills.push({
-        text: `${otherExcludedCount} excluded`,
+        text: `${otherExcludedCount} disqualified`,
         cls: "decisions-preflight-pill is-muted",
         title: excludedParts.join(" · "),
       });
@@ -432,79 +466,89 @@ export class BulkRunConfigModal extends Modal {
       }
     }
 
-    if (this.selectedRulesetId && preflight.blockedByPrerequisites.length > 0) {
-      const blocker = preflight.blockedByPrerequisites[0];
+    if (hasPrereqBlockers && topBlocker) {
       const callout = funnel.createDiv({ cls: "decisions-prereq-callout" });
       const textEl = callout.createDiv({ cls: "decisions-prereq-callout-text" });
       const leadLabel =
         preflight.eligible === 0
           ? "Prerequisite required: "
-          : `${blocker.blockedNoteCount} more ${
-              blocker.blockedNoteCount === 1 ? "note needs" : "notes need"
+          : `${prereqBlockedCount} more ${
+              prereqBlockedCount === 1 ? "note needs" : "notes need"
             } backfill: `;
       textEl.createEl("strong", { text: leadLabel });
       textEl.appendText(`${this.selectedRulesetId} filters on `);
-      blocker.missingFields.forEach((field, idx) => {
+      const allMissingFields = Array.from(
+        new Set(preflight.blockedByPrerequisites.flatMap((b) => b.missingFields))
+      );
+      allMissingFields.forEach((field, idx) => {
         if (idx > 0) {
-          textEl.appendText(
-            idx === blocker.missingFields.length - 1 ? " and " : ", "
-          );
+          textEl.appendText(idx === allMissingFields.length - 1 ? " and " : ", ");
         }
         textEl.createEl("code", { text: field });
       });
-      textEl.appendText(", which ");
-      textEl.appendText(blocker.missingFields.length === 1 ? "is" : "are");
-      textEl.appendText(" produced by ");
-      textEl.createEl("strong", { text: blocker.rulesetId });
-      textEl.appendText(
-        ` (${blocker.upstreamPendingCount} pending).`
-      );
-
-      const actionsRow = callout.createDiv({
-        cls: "decisions-prereq-callout-actions",
-      });
-      const switchBtn = actionsRow.createEl("button", {
-        text: `Backfill ${blocker.rulesetId} first →`,
-        cls: preflight.eligible === 0 ? "mod-cta" : "",
-      });
-      switchBtn.addEventListener("click", () => {
-        this.returnToRulesetId = this.selectedRulesetId;
-        this.selectedRulesetId = blocker.rulesetId;
-        this.selectedField = "";
-        if (!this.triageModeTouched) {
-          this.triageMode = this.resolveInitialTriageMode(blocker.rulesetId);
+      textEl.appendText(", produced by ");
+      preflight.blockedByPrerequisites.forEach((b, idx) => {
+        if (idx > 0) {
+          textEl.appendText(
+            idx === preflight.blockedByPrerequisites.length - 1 ? " and " : ", "
+          );
         }
+        textEl.createEl("strong", { text: b.rulesetId });
+      });
+      textEl.appendText(".");
+
+      const toggleRow = callout.createDiv({ cls: "decisions-prereq-toggle-row" });
+      const toggleTextWrap = toggleRow.createDiv({ cls: "decisions-prereq-toggle-text" });
+      const upstreamNames = preflight.blockedByPrerequisites
+        .map((b) => b.rulesetId)
+        .join(", ");
+      const toggleTitle = toggleTextWrap.createDiv({
+        cls: "decisions-prereq-toggle-title",
+        text: `Include prerequisite: ${upstreamNames}`,
+      });
+      const scopeHint =
+        topBlocker.upstreamPendingCount > prereqBlockedCount
+          ? `${prereqBlockedCount} waiting here (${topBlocker.upstreamPendingCount} pending in ${topBlocker.rulesetId} total). `
+          : `${prereqBlockedCount} ${prereqBlockedCount === 1 ? "note" : "notes"} waiting here. `;
+      const modeHint = this.skipDryRun
+        ? `Applies ${preflight.prerequisiteStageOrder.join(" → ")} sequentially without preview.`
+        : `Previews ${topBlocker.rulesetId} first, then prompts to continue to ${this.selectedRulesetId}.`;
+      toggleTextWrap.createDiv({
+        cls: "decisions-prereq-toggle-desc",
+        text: `${scopeHint}${modeHint}`,
+      });
+
+      const toggle = new ToggleComponent(toggleRow)
+        .setValue(this.includePrerequisite)
+        .onChange((value) => {
+          this.includePrerequisite = value;
+          this.includePrerequisiteTouched = true;
+          this.render();
+        });
+      toggleTitle.addEventListener("click", () => {
+        this.includePrerequisite = !this.includePrerequisite;
+        this.includePrerequisiteTouched = true;
+        toggle.setValue(this.includePrerequisite);
         this.render();
       });
 
-      if (preflight.prerequisiteStageOrder.length > 1) {
-        const stageCount = preflight.prerequisiteStageOrder.length;
-        const chainedBtn = actionsRow.createEl("button", {
-          text: `Run chained backfill (${stageCount} stages)`,
-        });
-        chainedBtn.disabled = this.isInvalidCustomRange();
-        chainedBtn.setAttr(
-          "title",
-          `Run ${preflight.prerequisiteStageOrder.join(" → ")} in sequence using the selected sample size`
-        );
-        chainedBtn.addEventListener("click", () => {
-          const opts: BulkRunOptions = {
-            rulesetId: this.selectedRulesetId || undefined,
-            limit: this.selectedLimit,
-            randomize: false,
-            includeRuleChanged: this.includeRuleChanged,
-            includeMissingFields: this.includeMissingFields,
-            force: this.force,
-            existingMode: this.existingMode,
-            triageMode: this.triageMode,
-            timeRange: this.buildTimeRange(),
-            skipDryRun: true,
-            chainedStageOrder: preflight.prerequisiteStageOrder,
-          };
-          this.close();
-          this.onStart(opts);
-        });
-      }
+      const switchLinkRow = callout.createDiv({
+        cls: "decisions-prereq-switch-row",
+      });
+      const switchBtn = switchLinkRow.createEl("button", {
+        text: `Switch to ${topBlocker.rulesetId} settings →`,
+        cls: "decisions-btn-ghost decisions-prereq-switch-link",
+      });
+      switchBtn.addEventListener("click", () => {
+        this.returnToRulesetId = this.selectedRulesetId;
+        this.selectedRulesetId = topBlocker.rulesetId;
+        this.includePrerequisiteTouched = false;
+        this.selectedField = "";
+        if (!this.triageModeTouched) {
+          this.triageMode = this.resolveInitialTriageMode(topBlocker.rulesetId);
+        }
+        this.render();
+      });
     }
 
     if (totalExcluded > 0) {
@@ -514,13 +558,19 @@ export class BulkRunConfigModal extends Modal {
       if (preflight.eligible === 0) {
         exDetails.open = true;
       }
-      exDetails.createEl("summary", {
-        text: `Why ${totalExcluded} ${totalExcluded === 1 ? "note was" : "notes were"} excluded`,
-      });
+      const summaryLabel =
+        prereqBlockedCount > 0 && otherExcludedCount > 0
+          ? `Breakdown: ${prereqBlockedCount} waiting · ${otherExcludedCount} disqualified`
+          : prereqBlockedCount > 0
+            ? `Why ${prereqBlockedCount} ${prereqBlockedCount === 1 ? "note is" : "notes are"} waiting`
+            : `Why ${otherExcludedCount} ${otherExcludedCount === 1 ? "note was" : "notes were"} disqualified`;
+      exDetails.createEl("summary", { text: summaryLabel });
       const exList = exDetails.createEl("ul", {
         cls: "decisions-exclusion-list",
       });
+      let conditionCountSum = 0;
       for (const reason of preflight.exclusionReasons) {
+        conditionCountSum += reason.noteCount;
         const li = exList.createEl("li", {
           cls: `decisions-exclusion-item${
             reason.kind === "missing_prerequisite" ? " is-prereq" : ""
@@ -533,6 +583,7 @@ export class BulkRunConfigModal extends Modal {
         li.appendText(` ${reason.label}`);
       }
       if (preflight.outsideTimeRange > 0) {
+        conditionCountSum += preflight.outsideTimeRange;
         const li = exList.createEl("li", { cls: "decisions-exclusion-item" });
         li.createSpan({
           cls: "decisions-exclusion-count",
@@ -541,12 +592,19 @@ export class BulkRunConfigModal extends Modal {
         li.appendText(" outside selected time range");
       }
       if (preflight.optOut > 0) {
+        conditionCountSum += preflight.optOut;
         const li = exList.createEl("li", { cls: "decisions-exclusion-item" });
         li.createSpan({
           cls: "decisions-exclusion-count",
           text: String(preflight.optOut),
         });
         li.appendText(" opted out (decisions_skip: true)");
+      }
+      if (conditionCountSum > totalExcluded) {
+        exDetails.createDiv({
+          cls: "decisions-preflight-note",
+          text: "A note can match more than one condition.",
+        });
       }
     }
 
@@ -599,7 +657,7 @@ export class BulkRunConfigModal extends Modal {
       });
     }
 
-    new Setting(contentEl)
+    new Setting(bodyEl)
       .setName("Ruleset")
       .setDesc("Check notes using one ruleset or all rulesets.")
       .addDropdown((dropdown) => {
@@ -609,8 +667,15 @@ export class BulkRunConfigModal extends Modal {
         }
         dropdown.setValue(this.selectedRulesetId).onChange((value) => {
           this.selectedRulesetId = value;
-          if (value === this.returnToRulesetId) {
-            this.returnToRulesetId = undefined;
+          this.includePrerequisiteTouched = false;
+          if (this.returnToRulesetId) {
+            const deps = resolveRulesetDependencies(
+              this.config,
+              this.returnToRulesetId
+            );
+            if (!value || !deps.upstreamRulesets.includes(value)) {
+              this.returnToRulesetId = undefined;
+            }
           }
           this.selectedField = "";
           if (!this.triageModeTouched) {
@@ -620,11 +685,11 @@ export class BulkRunConfigModal extends Modal {
         });
       });
 
-    if (this.selectedRulesetId) {
+    if (this.selectedRulesetId && !this.includePrerequisite) {
       const ruleset = this.config.rulesets[this.selectedRulesetId];
       const fieldNames = Object.keys(ruleset?.fields ?? {});
       if (fieldNames.length > 0) {
-        new Setting(contentEl)
+        new Setting(bodyEl)
           .setName("Single property (optional)")
           .setDesc(
             "Only check one property instead of every property in the ruleset."
@@ -643,13 +708,15 @@ export class BulkRunConfigModal extends Modal {
     }
 
     const showRandomize = this.selectedLimit > 0 && !this.skipDryRun;
-    const sampleSetting = new Setting(contentEl)
-      .setName("Sample size")
-      .setDesc(
-        showRandomize
+    const sampleDesc =
+      this.includePrerequisite && this.skipDryRun
+        ? "Maximum notes per stage in this chained backfill. You can run again later to continue with remaining notes."
+        : showRandomize
           ? "Maximum notes to check in this run. Enable Randomize to shuffle matching notes before picking the sample."
-          : "Maximum notes to check in this run. You can run again later to continue with the remaining notes."
-      )
+          : "Maximum notes to check in this run. You can run again later to continue with the remaining notes.";
+    const sampleSetting = new Setting(bodyEl)
+      .setName("Sample size")
+      .setDesc(sampleDesc)
       .addDropdown((dropdown) => {
         dropdown
           .addOption("5", "5 notes")
@@ -688,7 +755,7 @@ export class BulkRunConfigModal extends Modal {
       });
     }
 
-    new Setting(contentEl)
+    new Setting(bodyEl)
       .setName("Time range")
       .setDesc(
         "Limit this dry run to notes within a date window. Capped runs pick the newest notes in the range first."
@@ -709,7 +776,7 @@ export class BulkRunConfigModal extends Modal {
       });
 
     if (this.timeRangePreset === "custom") {
-      const rangeRow = contentEl.createDiv({ cls: "decisions-date-range-row" });
+      const rangeRow = bodyEl.createDiv({ cls: "decisions-date-range-row" });
 
       const fromGroup = rangeRow.createDiv({ cls: "decisions-date-input-group" });
       fromGroup.createEl("label", {
@@ -740,7 +807,7 @@ export class BulkRunConfigModal extends Modal {
       });
 
       if (this.isInvalidCustomRange()) {
-        contentEl.createDiv({
+        bodyEl.createDiv({
           cls: "decisions-warning-box",
           text: `"From" date (${this.customFrom}) must be on or before "To" date (${this.customTo}).`,
         });
@@ -748,7 +815,7 @@ export class BulkRunConfigModal extends Modal {
     }
 
     if (this.timeRangePreset !== "all") {
-      const dateSourceSetting = new Setting(contentEl)
+      const dateSourceSetting = new Setting(bodyEl)
         .setName("Date source")
         .setDesc(
           this.dateSource === "auto"
@@ -792,7 +859,7 @@ export class BulkRunConfigModal extends Modal {
       preflight.ruleChanged > 0
         ? `${preflight.ruleChanged} matching ${preflight.ruleChanged === 1 ? "note has" : "notes have"} an older ruleset hash. `
         : "";
-    new Setting(contentEl)
+    new Setting(bodyEl)
       .setName("Include notes with outdated rule")
       .setDesc(`${ruleChangedHint}Turn off to only classify new or edited notes.`)
       .addToggle((toggle) =>
@@ -806,7 +873,7 @@ export class BulkRunConfigModal extends Modal {
       preflight.missingFields > 0
         ? `${preflight.missingFields} up-to-date ${preflight.missingFields === 1 ? "note still has" : "notes still have"} blank target fields. Re-check them without forcing all notes.`
         : "Re-check already processed notes that still have blank target fields.";
-    new Setting(contentEl)
+    new Setting(bodyEl)
       .setName("Include notes with missing fields")
       .setDesc(missingFieldsHint)
       .addToggle((toggle) =>
@@ -816,7 +883,7 @@ export class BulkRunConfigModal extends Modal {
         })
       );
 
-    new Setting(contentEl)
+    new Setting(bodyEl)
       .setName("Re-check already processed notes")
       .setDesc(
         "Include notes that were already checked before or edited recently. Does not overwrite existing property values on its own."
@@ -835,7 +902,7 @@ export class BulkRunConfigModal extends Modal {
           ? "Shows AI suggestions next to your existing values, unchecked by default so you choose which ones to replace."
           : "Pre-selects confident AI changes over your existing values — you can still uncheck any before applying.";
 
-    new Setting(contentEl)
+    new Setting(bodyEl)
       .setName("If a property already has a value")
       .setDesc(existingDesc)
       .addDropdown((dropdown) => {
@@ -850,7 +917,7 @@ export class BulkRunConfigModal extends Modal {
           });
       });
 
-    new Setting(contentEl)
+    new Setting(bodyEl)
       .setName("Uncertain fields")
       .setDesc(getTriageModeDesc(this.triageMode))
       .addDropdown((dropdown) => {
@@ -864,7 +931,7 @@ export class BulkRunConfigModal extends Modal {
         });
       });
 
-    new Setting(contentEl)
+    new Setting(bodyEl)
       .setName("Skip dry run & apply immediately")
       .setDesc(
         "Dry run is recommended so you can preview diffs and tune thresholds first. Enable this only if you already trust your ruleset."
@@ -881,53 +948,131 @@ export class BulkRunConfigModal extends Modal {
         this.existingMode === "review_overwrites"
           ? " Because per-field review is skipped, existing property values will be preserved."
           : "";
-      contentEl.createDiv({
+      const chainedExtra =
+        this.includePrerequisite && preflight.prerequisiteStageOrder.length > 1
+          ? ` Both stages (${preflight.prerequisiteStageOrder.join(" → ")}) will write directly.`
+          : "";
+      bodyEl.createDiv({
         cls: "decisions-warning-box",
-        text: `Caution: Skipping dry run will evaluate and write frontmatter changes directly to matching notes without a preview.${cautionExtra}`,
+        text: `Caution: Skipping dry run will evaluate and write frontmatter changes directly to matching notes without a preview.${chainedExtra}${cautionExtra}`,
       });
     }
 
     if (this.selectedLimit === 0 && preflight.pending > UNCAPPED_WARNING_THRESHOLD) {
-      contentEl.createDiv({
+      bodyEl.createDiv({
         cls: "decisions-warning-box",
         text: `All pending notes selected (${preflight.pending} notes). Consider starting with 10 notes to test your rules before running on everything.`,
       });
     }
 
-    const footer = contentEl.createDiv({ cls: "decisions-preview-footer" });
+    const footer = contentEl.createDiv({
+      cls: "decisions-preview-footer is-sticky",
+    });
     const cancelBtn = footer.createEl("button", { text: "Cancel" });
     cancelBtn.addEventListener("click", () => this.close());
 
+    const usePrerequisiteFlow =
+      this.includePrerequisite && hasPrereqBlockers && Boolean(topBlocker);
     const checkForEditedOnly =
+      !usePrerequisiteFlow &&
       preflight.pending === 0 &&
       preflight.eligible > 0 &&
       preflight.hasBodyHashTracking;
-    const targetCount =
-      this.selectedLimit > 0
-        ? Math.min(this.selectedLimit, preflight.pending)
-        : preflight.pending;
-    const startLabel = checkForEditedOnly
-      ? this.skipDryRun
-        ? "Check & apply edited notes"
-        : "Check for edited notes"
-      : this.skipDryRun
-        ? `Apply now (${targetCount} ${targetCount === 1 ? "note" : "notes"})`
-        : this.selectedLimit > 0
-          ? `Perform dry run (${targetCount} ${targetCount === 1 ? "note" : "notes"})`
-          : `Perform dry run (all ${preflight.pending} ${preflight.pending === 1 ? "note" : "notes"})`;
-    const startBtn = footer.createEl("button", {
-      text: startLabel,
-      cls: checkForEditedOnly
+
+    let startLabel: string;
+    let startCls: string;
+    let startDisabled: boolean;
+
+    if (usePrerequisiteFlow && topBlocker) {
+      const targetCount =
+        this.selectedLimit > 0
+          ? Math.min(this.selectedLimit, prereqBlockedCount)
+          : prereqBlockedCount;
+      const unit = targetCount === 1 ? "note" : "notes";
+      if (this.skipDryRun && preflight.prerequisiteStageOrder.length > 1) {
+        startLabel = `Apply ${preflight.prerequisiteStageOrder.length}-stage backfill (${targetCount} ${unit})`;
+        startCls = "mod-warning";
+      } else {
+        startLabel = `Dry run ${topBlocker.rulesetId} first (${targetCount} ${unit}) →`;
+        startCls = "mod-cta";
+      }
+      startDisabled = prereqBlockedCount === 0 || this.isInvalidCustomRange();
+    } else {
+      const targetCount =
+        this.selectedLimit > 0
+          ? Math.min(this.selectedLimit, preflight.pending)
+          : preflight.pending;
+      startLabel = checkForEditedOnly
+        ? this.skipDryRun
+          ? "Check & apply edited notes"
+          : "Check for edited notes"
+        : this.skipDryRun
+          ? `Apply now (${targetCount} ${targetCount === 1 ? "note" : "notes"})`
+          : this.selectedLimit > 0
+            ? `Perform dry run (${targetCount} ${targetCount === 1 ? "note" : "notes"})`
+            : `Perform dry run (all ${preflight.pending} ${preflight.pending === 1 ? "note" : "notes"})`;
+      startCls = checkForEditedOnly
         ? ""
         : this.skipDryRun
           ? "mod-warning"
-          : "mod-cta",
+          : "mod-cta";
+      startDisabled =
+        preflight.eligible === 0 ||
+        (preflight.pending === 0 && !preflight.hasBodyHashTracking) ||
+        this.isInvalidCustomRange();
+    }
+
+    const startBtn = footer.createEl("button", {
+      text: startLabel,
+      cls: startCls,
     });
-    startBtn.disabled =
-      preflight.eligible === 0 ||
-      (preflight.pending === 0 && !preflight.hasBodyHashTracking) ||
-      this.isInvalidCustomRange();
+    startBtn.disabled = startDisabled;
+    if (startDisabled && hasPrereqBlockers && !this.includePrerequisite) {
+      startBtn.setAttr(
+        "title",
+        "Enable 'Include prerequisite' above to unblock waiting notes"
+      );
+    }
     startBtn.addEventListener("click", () => {
+      if (usePrerequisiteFlow && topBlocker) {
+        if (this.skipDryRun && preflight.prerequisiteStageOrder.length > 1) {
+          const opts: BulkRunOptions = {
+            rulesetId: this.selectedRulesetId || undefined,
+            limit: this.selectedLimit,
+            randomize: false,
+            includeRuleChanged: this.includeRuleChanged,
+            includeMissingFields: this.includeMissingFields,
+            force: this.force,
+            existingMode: this.existingMode,
+            triageMode: this.triageMode,
+            timeRange: this.buildTimeRange(),
+            skipDryRun: true,
+            onlyPaths: scopedBlockedPaths,
+            chainedStageOrder: preflight.prerequisiteStageOrder,
+          };
+          this.close();
+          this.onStart(opts);
+          return;
+        }
+        const opts: BulkRunOptions = {
+          rulesetId: topBlocker.rulesetId,
+          limit: this.selectedLimit,
+          randomize: this.selectedLimit > 0 ? this.randomize : false,
+          includeRuleChanged: this.includeRuleChanged,
+          includeMissingFields: this.includeMissingFields,
+          force: this.force,
+          existingMode: this.existingMode,
+          triageMode: this.triageMode,
+          timeRange: this.buildTimeRange(),
+          skipDryRun: false,
+          onlyPaths: scopedBlockedPaths,
+          returnToRulesetId: this.selectedRulesetId,
+        };
+        this.close();
+        this.onStart(opts);
+        return;
+      }
+
       const opts: BulkRunOptions = {
         rulesetId: this.selectedRulesetId || undefined,
         onlyField: this.selectedField || undefined,
@@ -1107,6 +1252,7 @@ export class BulkDryRunProgressModal extends Modal {
         includeRuleChanged: this.options.includeRuleChanged,
         includeMissingFields: this.options.includeMissingFields,
         force: this.options.force,
+        onlyPaths: this.options.onlyPaths,
         existingMode: this.options.existingMode,
         triageMode: this.options.triageMode,
         timeRange: this.options.timeRange,
@@ -1172,7 +1318,8 @@ export interface BulkApplyProgressParams {
 function resolveHandoffTarget(
   runner: DecisionsRunner,
   config: DecisionsConfig,
-  runOptions: BulkRunOptions
+  runOptions: BulkRunOptions,
+  frontmatterOverrides?: ReadonlyMap<string, Record<string, unknown>>
 ): { rulesetId: string; readyCount: number } | null {
   if (
     runOptions.returnToRulesetId &&
@@ -1183,7 +1330,8 @@ function resolveHandoffTarget(
       config,
       runOptions.returnToRulesetId,
       0,
-      runOptions.timeRange
+      runOptions.timeRange,
+      { frontmatterOverrides }
     );
     return {
       rulesetId: runOptions.returnToRulesetId,
@@ -1197,7 +1345,8 @@ function resolveHandoffTarget(
         config,
         downstreamId,
         0,
-        runOptions.timeRange
+        runOptions.timeRange,
+        { frontmatterOverrides }
       );
       if (preflight.pending > 0) {
         return {
@@ -1357,6 +1506,7 @@ export class ChainedBulkApplyProgressModal extends Modal {
         includeRuleChanged: this.options.includeRuleChanged,
         includeMissingFields: this.options.includeMissingFields,
         force: this.options.force,
+        upstreamOnlyPaths: this.options.onlyPaths,
         existingMode: this.options.existingMode,
         triageMode: this.options.triageMode,
         timeRange: this.options.timeRange,
@@ -1385,12 +1535,21 @@ export class ChainedBulkApplyProgressModal extends Modal {
             `Stage ${p.stageIndex + 1}/${p.totalStages} (${p.rulesetId}): Applied ${sp.applied} · Scanned ${sp.scanned}/${sp.totalCandidates}`
           );
           currentEl.setText(sp.currentPath);
+          const denom =
+            sp.pendingCount && sp.pendingCount > 0
+              ? sp.pendingCount
+              : sp.cap !== null && sp.cap > 0
+                ? sp.cap
+                : sp.totalCandidates;
           const stageFraction =
-            sp.cap !== null && sp.cap > 0
-              ? Math.min(1, sp.applied / sp.cap)
-              : sp.totalCandidates > 0
-                ? sp.scanned / sp.totalCandidates
-                : 0;
+            denom > 0
+              ? Math.min(
+                  1,
+                  sp.pendingCount && sp.pendingCount > 0
+                    ? sp.applied / denom
+                    : sp.scanned / denom
+                )
+              : 0;
           const overall = (p.stageIndex + stageFraction) / Math.max(1, p.totalStages);
           fill.style.width = `${Math.round(Math.min(1, overall) * 100)}%`;
         },
@@ -1404,13 +1563,17 @@ export class ChainedBulkApplyProgressModal extends Modal {
           if (entry) {
             entry.row.removeClass("is-active");
             entry.row.addClass("is-done");
-            const errSuffix =
-              st.summary.errors.length > 0
-                ? ` · ${st.summary.errors.length} error(s)`
-                : "";
-            entry.status.setText(
-              `${st.summary.applied} applied${errSuffix}`
-            );
+            const parts = [`${st.summary.applied} applied`];
+            if (st.summary.skippedFiltered > 0) {
+              parts.push(`${st.summary.skippedFiltered} disqualified by filter`);
+            }
+            if (st.summary.skippedUpToDate > 0) {
+              parts.push(`${st.summary.skippedUpToDate} up to date`);
+            }
+            if (st.summary.errors.length > 0) {
+              parts.push(`${st.summary.errors.length} error(s)`);
+            }
+            entry.status.setText(parts.join(" · "));
           }
         }
         const summaryParts = result.stages.map(
@@ -1556,6 +1719,7 @@ export class BulkApplyProgressModal extends Modal {
     let totalErrors = 0;
     let cancelled = false;
     let stoppedReasonMessage: string | undefined;
+    const appliedFrontmatterOverrides = new Map<string, Record<string, unknown>>();
 
     try {
       if (sampleItems.length > 0) {
@@ -1569,6 +1733,21 @@ export class BulkApplyProgressModal extends Modal {
             fill.style.width = `${Math.round(Math.min(1, done / denom) * 100)}%`;
           }
         );
+        const staleSet = new Set(sampleSummary.skippedStale);
+        const errSet = new Set(sampleSummary.errors.map((e) => e.path));
+        for (const item of sampleItems) {
+          if (staleSet.has(item.path) || errSet.has(item.path)) continue;
+          const merged: Record<string, unknown> = { ...item.frontmatterSnapshot };
+          for (const plan of item.plans) {
+            for (const [k, v] of Object.entries(plan.fieldPatches)) {
+              merged[k] = v;
+            }
+            if (plan.nextDecisionsState !== undefined) {
+              merged.decisions_state = plan.nextDecisionsState;
+            }
+          }
+          appliedFrontmatterOverrides.set(item.path, merged);
+        }
         totalApplied += sampleSummary.applied;
         totalStale += sampleSummary.skippedStale.length;
         totalErrors += sampleSummary.errors.length;
@@ -1585,6 +1764,7 @@ export class BulkApplyProgressModal extends Modal {
           includeRuleChanged: runOptions.includeRuleChanged,
           includeMissingFields: runOptions.includeMissingFields,
           force: runOptions.force,
+          onlyPaths: runOptions.onlyPaths,
           existingMode: runOptions.existingMode,
           triageMode: runOptions.triageMode,
           timeRange: runOptions.timeRange,
@@ -1593,6 +1773,21 @@ export class BulkApplyProgressModal extends Modal {
           excludePaths: this.params.excludePaths,
           thresholdOverrides: this.params.thresholdOverrides,
           fieldThresholdOverrides: this.params.fieldThresholdOverrides,
+          onFileApplied: (file, plans, fmBefore) => {
+            const merged: Record<string, unknown> = {
+              ...fmBefore,
+              ...(appliedFrontmatterOverrides.get(file.path) ?? {}),
+            };
+            for (const plan of plans) {
+              for (const [k, v] of Object.entries(plan.fieldPatches)) {
+                merged[k] = v;
+              }
+              if (plan.nextDecisionsState !== undefined) {
+                merged.decisions_state = plan.nextDecisionsState;
+              }
+            }
+            appliedFrontmatterOverrides.set(file.path, merged);
+          },
           onRetry: (event) => {
             this.retryCountdown?.start(event);
           },
@@ -1664,7 +1859,12 @@ export class BulkApplyProgressModal extends Modal {
         !cancelled &&
         !stoppedReasonMessage &&
         this.onContinueToRuleset
-          ? resolveHandoffTarget(this.runner, this.config, runOptions)
+          ? resolveHandoffTarget(
+              this.runner,
+              this.config,
+              runOptions,
+              appliedFrontmatterOverrides
+            )
           : null;
       this.close();
       this.onComplete();
@@ -2461,9 +2661,30 @@ export class BulkReviewModal extends Modal {
           parts.push(`saved ${savedCount} threshold change(s)`);
         }
         new Notice(`Decisions: ${parts.join(", ")}.`, 7000);
+        const appliedOverrides = new Map<string, Record<string, unknown>>();
+        const staleSet = new Set(summary.skippedStale);
+        const errSet = new Set(summary.errors.map((e) => e.path));
+        for (const item of approved) {
+          if (staleSet.has(item.path) || errSet.has(item.path)) continue;
+          const merged: Record<string, unknown> = { ...item.frontmatterSnapshot };
+          for (const plan of item.plans) {
+            for (const [k, v] of Object.entries(plan.fieldPatches)) {
+              merged[k] = v;
+            }
+            if (plan.nextDecisionsState !== undefined) {
+              merged.decisions_state = plan.nextDecisionsState;
+            }
+          }
+          appliedOverrides.set(item.path, merged);
+        }
         const handoff =
           summary.applied > 0 && this.onContinueToRuleset
-            ? resolveHandoffTarget(this.runner, this.config, this.runOptions)
+            ? resolveHandoffTarget(
+                this.runner,
+                this.config,
+                this.runOptions,
+                appliedOverrides
+              )
             : null;
         this.close();
         this.onRulesetUpdated?.();

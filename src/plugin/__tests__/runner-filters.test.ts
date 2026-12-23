@@ -805,8 +805,32 @@ describe("DecisionsRunner filters", () => {
     expect(preflight.blockedByPrerequisites[0]).toMatchObject({
       rulesetId: "notes-sensitivity-audit",
       blockedNoteCount: 2,
+      blockedPaths: ["Notes/unaudited-1.md", "Notes/unaudited-2.md"],
       upstreamPendingCount: 4,
     });
+
+    // In-memory frontmatterOverrides immediately reflect newly unlocked notes in preflight
+    const overrides = new Map<string, Record<string, unknown>>([
+      [
+        "Notes/unaudited-1.md",
+        {
+          work_sensitive: false,
+          people_sensitive: false,
+          not_public_safe: false,
+          public_exposure_risk: 0,
+        },
+      ],
+    ]);
+    const preflightAfter = runner.getRulesetPreflight(
+      config,
+      "notes-publish-gate",
+      0,
+      undefined,
+      { frontmatterOverrides: overrides }
+    );
+    expect(preflightAfter.eligible).toBe(2);
+    expect(preflightAfter.pending).toBe(2);
+    expect(preflightAfter.blockedByPrerequisites[0].blockedNoteCount).toBe(1);
     expect(preflight.exclusionReasons).toEqual(
       expect.arrayContaining([
         expect.objectContaining({

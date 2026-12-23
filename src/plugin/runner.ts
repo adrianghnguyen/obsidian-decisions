@@ -170,6 +170,8 @@ export interface RulesetPreflightOptions {
   force?: boolean;
   onlyField?: string;
   fieldsFilter?: string[];
+  /** Optional in-memory frontmatter overrides (for immediate post-apply handoff counts before metadataCache refreshes). */
+  frontmatterOverrides?: ReadonlyMap<string, Record<string, unknown>>;
   /** Internal recursion guard when resolving upstream pending counts. */
   skipUpstreamLookup?: boolean;
 }
@@ -177,6 +179,7 @@ export interface RulesetPreflightOptions {
 export interface PrerequisiteBlockerSummary {
   rulesetId: string;
   blockedNoteCount: number;
+  blockedPaths: string[];
   missingFields: string[];
   upstreamPendingCount: number;
 }
@@ -268,6 +271,7 @@ export interface BulkApplyRunProgress {
   skipped: number;
   errors: number;
   cap: number | null;
+  pendingCount?: number;
   currentPath: string;
   activeConcurrency?: number;
 }
@@ -840,7 +844,7 @@ export class DecisionsRunner {
 
     const prereqBlockMap = new Map<
       string,
-      { noteCount: number; fields: Set<string> }
+      { noteCount: number; paths: string[]; fields: Set<string> }
     >();
     const missingManualMap = new Map<string, number>();
     const valueMismatchMap = new Map<string, number>();
@@ -857,7 +861,11 @@ export class DecisionsRunner {
       }
 
       stats.totalGlobMatched += 1;
-      const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter;
+      const overrideFm = options?.frontmatterOverrides?.get(file.path);
+      const cachedFm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+      const frontmatter = overrideFm
+        ? { ...(cachedFm ?? {}), ...overrideFm }
+        : cachedFm;
       if (isNoteSkipped(frontmatter)) {
         stats.optOut += 1;
         continue;
@@ -925,9 +933,11 @@ export class DecisionsRunner {
           for (const [producerId, fields] of notePrereqProducers.entries()) {
             const entry = prereqBlockMap.get(producerId) ?? {
               noteCount: 0,
+              paths: [],
               fields: new Set<string>(),
             };
             entry.noteCount += 1;
+            entry.paths.push(file.path);
             for (const f of fields) {
               entry.fields.add(f);
             }
@@ -1043,6 +1053,7 @@ export class DecisionsRunner {
       stats.blockedByPrerequisites.push({
         rulesetId: producerId,
         blockedNoteCount: entry.noteCount,
+        blockedPaths: entry.paths,
         missingFields: fields,
         upstreamPendingCount,
       });
@@ -1217,6 +1228,7 @@ export class DecisionsRunner {
     includeRuleChanged?: boolean;
     includeMissingFields?: boolean;
     force?: boolean;
+    onlyPaths?: ReadonlySet<string>;
     config?: DecisionsConfig;
     concurrency?: number;
     signal?: AbortSignal;
@@ -1243,6 +1255,9 @@ export class DecisionsRunner {
       options?.limit !== undefined && options.limit > 0 ? options.limit : null;
 
     const matchedFiles = this.app.vault.getMarkdownFiles().filter((file) => {
+      if (options?.onlyPaths && !options.onlyPaths.has(file.path)) {
+        return false;
+      }
       const matched = this.matchRulesetsForPath(file.path, config);
       if (options?.rulesetId) {
         return matched.some(([id]) => id === options.rulesetId);
@@ -1632,6 +1647,8 @@ export class DecisionsRunner {
     onProgress?: (progress: BulkApplyRunProgress) => void;
     onRetry?: (event: BulkRetryEvent) => void;
     excludePaths?: ReadonlySet<string>;
+    /** Optional allowlist of vault paths to evaluate (used to scope Stage 1 backfill to notes waiting on downstream). */
+    onlyPaths?: ReadonlySet<string>;
     thresholdOverrides?: ReadonlyMap<string, number>;
     fieldThresholdOverrides?: ReadonlyMap<string, number>;
     /** Optional in-memory frontmatter overrides (used by chained multi-stage runs before metadataCache refreshes). */
@@ -1670,6 +1687,9 @@ export class DecisionsRunner {
       options?.limit !== undefined && options.limit > 0 ? options.limit : null;
 
     const matchedFiles = this.app.vault.getMarkdownFiles().filter((file) => {
+      if (options?.onlyPaths && !options.onlyPaths.has(file.path)) {
+        return false;
+      }
       const matched = this.matchRulesetsForPath(file.path, config);
       if (options?.rulesetId) {
         return matched.some(([id]) => id === options.rulesetId);
@@ -1883,6 +1903,7 @@ export class DecisionsRunner {
         skipped: totalSkipped(),
         errors: summary.errors.length,
         cap,
+        pendingCount: pendingFiles.length,
         currentPath,
         activeConcurrency,
       });
@@ -2027,6 +2048,8 @@ export class DecisionsRunner {
     includeMissingFields?: boolean;
     limit?: number;
     force?: boolean;
+    /** Optional path scope for upstream prerequisite stages so Stage 1 only processes notes waiting on downstream. */
+    upstreamOnlyPaths?: ReadonlySet<string>;
     config?: DecisionsConfig;
     concurrency?: number;
     signal?: AbortSignal;
@@ -2060,6 +2083,7 @@ export class DecisionsRunner {
       }
 
       const rulesetId = options.stageOrder[stageIndex];
+      const isUpstreamStage = stageIndex < totalStages - 1;
       const stageSummary = await this.runBulkApply({
         rulesetId,
         existingMode: options.existingMode,
@@ -2070,6 +2094,7 @@ export class DecisionsRunner {
         includeMissingFields: options.includeMissingFields,
         limit: options.limit,
         force: options.force,
+        onlyPaths: isUpstreamStage ? options.upstreamOnlyPaths : undefined,
         config,
         concurrency: options.concurrency,
         signal: options.signal,
