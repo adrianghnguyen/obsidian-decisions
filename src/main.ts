@@ -369,7 +369,7 @@ export default class DecisionsPlugin extends Plugin {
           new Notice("Open a note first to preview this ruleset.");
           return;
         }
-        void this.previewActiveFile(file, { rulesetId });
+        void this.previewActiveFile(file, rulesetId ? { rulesetId } : undefined);
       },
       onApplyActive: (rulesetId) => {
         const file = this.app.workspace.getActiveFile();
@@ -377,7 +377,7 @@ export default class DecisionsPlugin extends Plugin {
           new Notice("Open a note first to apply this ruleset.");
           return;
         }
-        void this.applyActiveFile(file, { rulesetId });
+        void this.applyActiveFile(file, rulesetId ? { rulesetId } : undefined);
       },
       onForcePreviewActive: (rulesetId) => {
         const file = this.app.workspace.getActiveFile();
@@ -386,7 +386,7 @@ export default class DecisionsPlugin extends Plugin {
           return;
         }
         void this.previewActiveFile(file, {
-          rulesetId,
+          ...(rulesetId ? { rulesetId } : {}),
           force: true,
           ignoreFilters: true,
         });

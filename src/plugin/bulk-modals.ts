@@ -2760,8 +2760,31 @@ export class BulkReviewModal extends Modal {
 
     const step3Body = step3Box.createDiv({ cls: "decisions-step-body" });
 
-    // Filter buttons
-    const filterBar = step3Body.createDiv({ cls: "decisions-filter-group decisions-step3-filters" });
+    // Side-by-side split view: live note preview pane (left) + filters & paginated note list (right)
+    const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+    if (this.page >= totalPages) {
+      this.page = totalPages - 1;
+    }
+    const start = this.page * PAGE_SIZE;
+    const pageItems = filtered.slice(start, start + PAGE_SIZE);
+
+    if (pageItems.length === 0) {
+      this.activePath = null;
+    } else if (!this.activePath || !pageItems.some((i) => i.path === this.activePath)) {
+      this.activePath = pageItems[0].path;
+    }
+
+    const splitEl = step3Body.createDiv({ cls: "decisions-split-layout" });
+    this.previewPaneEl = splitEl.createDiv({ cls: "decisions-note-pane" });
+    const activeItem = this.activePath
+      ? pageItems.find((i) => i.path === this.activePath) ?? null
+      : null;
+    this.renderNotePreviewPane(activeItem);
+
+    const fileColumnEl = splitEl.createDiv({ cls: "decisions-file-column" });
+
+    // Filter buttons scoped directly above the right-hand file list
+    const filterBar = fileColumnEl.createDiv({ cls: "decisions-filter-group decisions-step3-filters" });
     const noSubFilter =
       !this.changedOnly &&
       !this.aboveThresholdOnly &&
@@ -2770,8 +2793,9 @@ export class BulkReviewModal extends Modal {
 
     const allModifiedBtn = filterBar.createEl("button", {
       text: `All modified (${stats.filesToModify})`,
-      cls: noSubFilter ? "mod-cta" : "",
+      cls: noSubFilter ? "is-active-filter" : "",
       attr: {
+        "aria-pressed": String(noSubFilter),
         "aria-label":
           "Show every note modified by this run (values, flags, or completion stamps)",
       },
@@ -2787,8 +2811,9 @@ export class BulkReviewModal extends Modal {
 
     const changedBtn = filterBar.createEl("button", {
       text: `Changed only (${wouldChangeCount})`,
-      cls: this.changedOnly ? "mod-cta" : "",
+      cls: this.changedOnly ? "is-active-filter" : "",
       attr: {
+        "aria-pressed": String(this.changedOnly),
         "aria-label": "Show only notes with a different proposed value or tag",
       },
     });
@@ -2800,8 +2825,9 @@ export class BulkReviewModal extends Modal {
 
     const thresholdBtn = filterBar.createEl("button", {
       text: "Confident only",
-      cls: this.aboveThresholdOnly ? "mod-cta" : "",
+      cls: this.aboveThresholdOnly ? "is-active-filter" : "",
       attr: {
+        "aria-pressed": String(this.aboveThresholdOnly),
         "aria-label":
           "Show only notes with at least one value meeting your confidence threshold",
       },
@@ -2814,8 +2840,9 @@ export class BulkReviewModal extends Modal {
 
     const flaggedBtn = filterBar.createEl("button", {
       text: `Needs review (${adjustedFlaggedCount})`,
-      cls: this.flaggedOnly ? "mod-cta" : "",
+      cls: this.flaggedOnly ? "is-active-filter" : "",
       attr: {
+        "aria-pressed": String(this.flaggedOnly),
         "aria-label":
           "Notes where the AI wasn't sure enough (Needs review)",
       },
@@ -2855,28 +2882,7 @@ export class BulkReviewModal extends Modal {
       });
     }
 
-    // Side-by-side split view: live note preview pane (left) + paginated note list (right)
-    const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-    if (this.page >= totalPages) {
-      this.page = totalPages - 1;
-    }
-    const start = this.page * PAGE_SIZE;
-    const pageItems = filtered.slice(start, start + PAGE_SIZE);
-
-    if (pageItems.length === 0) {
-      this.activePath = null;
-    } else if (!this.activePath || !pageItems.some((i) => i.path === this.activePath)) {
-      this.activePath = pageItems[0].path;
-    }
-
-    const splitEl = step3Body.createDiv({ cls: "decisions-split-layout" });
-    this.previewPaneEl = splitEl.createDiv({ cls: "decisions-note-pane" });
-    const activeItem = this.activePath
-      ? pageItems.find((i) => i.path === this.activePath) ?? null
-      : null;
-    this.renderNotePreviewPane(activeItem);
-
-    const listEl = splitEl.createDiv({ cls: "decisions-file-list" });
+    const listEl = fileColumnEl.createDiv({ cls: "decisions-file-list" });
     this.listEl = listEl;
     if (pageItems.length === 0) {
       const hasOtherFilter =
@@ -2923,7 +2929,7 @@ export class BulkReviewModal extends Modal {
     }
 
     if (totalPages > 1) {
-      const pager = step3Body.createDiv({ cls: "decisions-pagination" });
+      const pager = fileColumnEl.createDiv({ cls: "decisions-pagination" });
       const prevBtn = pager.createEl("button", { text: "Previous" });
       prevBtn.disabled = this.page === 0;
       prevBtn.addEventListener("click", () => {
@@ -3187,6 +3193,7 @@ export class BulkReviewModal extends Modal {
       this.changedOnly = false;
       this.aboveThresholdOnly = false;
       this.flaggedOnly = false;
+      this.valueFilter = null;
       filtered = this.getFilteredItems(adjustedMap);
     }
     const idx = filtered.findIndex((i) => i.path === path);
@@ -3199,14 +3206,13 @@ export class BulkReviewModal extends Modal {
     const listEl = this.listEl;
     const rowEl = this.rowEls.get(path);
     if (listEl && rowEl) {
-      const top = rowEl.offsetTop;
-      const bottom = top + rowEl.offsetHeight;
-      if (top < listEl.scrollTop || bottom > listEl.scrollTop + listEl.clientHeight) {
-        listEl.scrollTop = Math.max(
-          0,
-          top - listEl.clientHeight / 2 + rowEl.offsetHeight / 2
-        );
-      }
+      rowEl.scrollIntoView({ block: "nearest" });
+      rowEl.removeClass("is-flash");
+      void rowEl.offsetWidth;
+      rowEl.addClass("is-flash");
+      window.setTimeout(() => {
+        rowEl.removeClass("is-flash");
+      }, 900);
     }
 
     const paneEl = this.previewPaneEl;
@@ -3636,6 +3642,13 @@ export class BulkReviewModal extends Modal {
         text: "All notes already have a value for this property.",
       });
     } else if (useDotView) {
+      const maxLabelChars = Math.max(0, ...distinctValues.map((v) => v.length));
+      const swimLabelWidth = Math.min(
+        180,
+        Math.max(56, Math.round(maxLabelChars * 7.2 + 24))
+      );
+      histCard.style.setProperty("--decisions-swim-label-w", `${swimLabelWidth}px`);
+
       const spatialWrap = histCard.createDiv({ cls: "decisions-swim-spatial" });
       const updateSpatial = makeSpatialHeader(spatialWrap);
 
@@ -3699,10 +3712,16 @@ export class BulkReviewModal extends Modal {
           .sort((a, b) => a.rawConf - b.rawConf || a.path.localeCompare(b.path));
 
         const laneRow = swimWrap.createDiv({ cls: "decisions-swim-lane" });
-        const labelEl = laneRow.createDiv({ cls: "decisions-swim-label" });
+        const labelEl = laneRow.createDiv({
+          cls: "decisions-swim-label",
+          attr: { title: laneLabel },
+        });
         const swatch = labelEl.createSpan({ cls: "decisions-val-swatch" });
         swatch.style.background = color;
-        labelEl.createSpan({ text: laneLabel });
+        labelEl.createSpan({
+          cls: "decisions-swim-label-text",
+          text: laneLabel,
+        });
 
         const trackEl = laneRow.createDiv({ cls: "decisions-swim-track" });
         const placed: Array<{ x: number; yOff: number }> = [];
@@ -4657,7 +4676,9 @@ export class BulkReviewModal extends Modal {
     }
 
     // Note body preview (what the AI read)
-    const contentSection = pane.createDiv({ cls: "decisions-pane-section" });
+    const contentSection = pane.createDiv({
+      cls: "decisions-pane-section is-note-content",
+    });
     contentSection.createDiv({
       cls: "decisions-pane-section-title",
       text: "Note content (what the AI read)",

@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## 0.14.0
+
+Stable release promoting `0.14.0-beta.1`: bulk-first Style C status-bar popover, Step 1 dynamic swimlane label widths, Step 3 right-column-scoped filters with stretched note content, stronger dot-clicked active-row highlight, and UX Functional Reviewer fixes.
+
+- **Bulk-first status-bar popover (Style C):** Vault-wide header (`N rulesets · M pending` / `all up to date`), compact horizontal ruleset cards with a single CTA (`Bulk classify` high-contrast for pending, quiet for up-to-date, orange for `Backfill…`), bottom docked **"This note"** bar (`Preview` + `Apply` when pending, `Preview` only when up to date, `Preview anyway` when filtered/opted out, hidden when no match), and flex-column docking for `RulesetPickerModal`.
+- **Step 1 & Step 3 review polish:** Dynamic `--decisions-swim-label-w` (`56px`–`180px`) aligned across lanes, header, overlay, and axis with proper ellipsis + tooltip; Step 3 filters and active value pill scoped directly above the right-hand file list (all 4 filter pills on one row) with clean filename wrapping; stretched **Note content (what the AI read)** flush with the split grid; and upgraded dot-click selection to clear `valueFilter`, scroll via `scrollIntoView({ block: "nearest" })`, and pulse a crisp `--text-accent` border/tint highlight.
+
+## 0.14.0-beta.1
+
+Refocuses the status-bar popover around bulk classification with a bottom docked "This note" bar (Style C), fixes Step 1 swimlane label clipping, scopes Step 3 filters directly above the file list, improves active-row visibility when clicking histogram dots, and stretches the "Note content" box to align with the split grid.
+
+- **Bulk-first status-bar popover (`src/plugin/ruleset-popover.ts`, `src/main.ts`, `styles.css`):** Updated the popover header to show vault-wide status (`N rulesets · M pending` / `all up to date`). Replaced per-card `Preview`/`Apply`/disabled buttons with compact horizontal cards featuring a single CTA (`Bulk classify` or `Backfill…`, styled high-contrast for pending vs. quiet for up-to-date vs. orange for backfill) and added a minimalist **Style C** docked **"This note"** bar above the footer (with `Preview` + `Apply` when pending, `Preview` only when all matches are up to date, `Preview anyway` when filtered/opted out, and hidden when no ruleset matches). Added flex-column docking for `RulesetPickerModal` and descriptive tooltips/ARIA labels.
+- **Step 1 Value Swimlanes (`src/plugin/bulk-modals.ts`, `styles.css`):** Computed `--decisions-swim-label-w` dynamically (`56px`–`180px`) and aligned the spatial header, draggable cutoff overlay, x-axis, and captions so long enum labels (`minor_edit_required`, `rough_draft`) render in full and truncate cleanly with ellipsis + tooltip beyond `180px`.
+- **Step 3 split layout, dot highlight & note content (`src/plugin/bulk-modals.ts`, `styles.css`):** Moved Step 3 filter buttons and the active value filter pill directly above the right-hand file list inside `.decisions-file-column` (tightened so all four filter pills sit on one row), switched `.decisions-file-path` from `word-break: break-all` to `overflow-wrap: break-word` with wrapping row headers, stretched the left **Note content (what the AI read)** box flush to the bottom of the split grid, and upgraded dot-click selection to clear `valueFilter`, call `scrollIntoView({ block: "nearest" })`, and pulse a high-contrast `--text-accent` border/tint highlight on `.decisions-file-row.is-active`.
+
 ## 0.13.0
 
 Stable release promoting `0.13.0-beta.1` and `0.13.0-beta.2`: per-field fallback mode (`triage_mode`) with ruleset-default inheritance, information gestalt grouping across the bulk launch modal and Settings tab, clickable Step 2 value filtering/sorting, and UX review polish fixes.
