@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## 0.15.0
+
+Stable release promoting `0.15.0-beta.1` (and `0.14.2-beta.1`–`beta.5`): Obsidian Bases-style `file.date` / `file.filename_date` / `file.mtime` keys (breaking change), broadened default date lookup with optional root `date_fields`, interactive copy-pasteable Filter & chaining guide, full plain-English UI copy pass for first-time Obsidian users, and `AGENTS.md` doc-sync rules.
+
+- **Obsidian Bases `file.*` date keys (breaking change):** Replaces `$date`, `$filename_date`, and `$mtime` with `file.date`, `file.filename_date`, and `file.mtime` (no `$` aliases; legacy keys fail validation with a clear migration error). Skips `file.*` keys in dependency inference and rejects `file.*` / `$*` inside `date_fields`.
+- **Broadened `file.date` defaults & root `date_fields`:** Expands `DEFAULT_AUTO_DATE_FIELDS` to `["date", "created", "file-created", "created_at", "date_created"]`, adds validated root-level `date_fields` YAML support, and removes hardcoded `"file-created"` default from the Bulk modal **Note Property** input.
+- **Rule templates & interactive Filter & chaining guide:** Adds plain-English inline comments across all 8 templates, **Chained** two-stage example (`has_private_info` / `has_work_secrets`), 22 clickable copy-pasteable chips with self-explanatory labels (`eq (equals)`, `lte (<=)`, `file.date (auto)`, `exclude_where (skip if)`, `chain rules`), `Copy block` button, and WAI-ARIA Tabs navigation.
+- **Full novice-friendly UI copy & docs sync:** Standardizes on **Preview**, **Properties**, **Create starter rules**, **Waiting on rule / Run earlier rule…**, **Bulk run speed**, and **When AI isn't confident** across Settings, popover, modals, commands, notices, `README.md`, example rulesets, and `SKILL.md`. Adds user-facing doc-sync constraint to `AGENTS.md`.
+
 ## 0.15.0-beta.1
 
 **Breaking change:** Replaces `$date`, `$filename_date`, and `$mtime` with Obsidian Bases-style `file.date`, `file.filename_date`, and `file.mtime` (no `$` alias support), and enforces keeping user-facing docs and in-plugin UI help in sync in `AGENTS.md`.
