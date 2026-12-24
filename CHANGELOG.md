@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## 0.14.2-beta.3
+
+Rewrites user-facing UI text and documentation in plain English for first-time Obsidian users without changing any YAML schema keys, CLI commands, or command IDs.
+
+- **Consistent novice-friendly vocabulary across all screens (`src/plugin/settings.ts`, `src/plugin/settings-tab.ts`, `src/plugin/ruleset-popover.ts`, `src/plugin/bulk-modals.ts`, `src/plugin/preview-modal.ts`, `src/plugin/file-suggest.ts`, `src/main.ts`, `styles.css`):** Standardized on **Preview** (replacing *dry run*), **Properties / property** (replacing *frontmatter / fields*), **Create starter rules** (replacing *Init / Initialize / Create example*), **Waiting on rule / Run earlier rule… / step / skipped by filters** (replacing *Backfill / Prerequisite / Stage / Glob / disqualified*), and **When AI isn't confident** (`Leave blank`, `Flag for review`, `Apply best guess`).
+- **Settings, guide & starter note:** Renamed **Bulk concurrency** → **Bulk run speed** (`1 at a time (slowest, safest)` / `Auto (faster for 200+ notes)`), removed literal backticks from setting descriptions, labeled **AI assistants & command line (optional)**, renamed **Operators & dependency rules** → **Filter & chaining guide** (`chain rules` chip, `Copy block` with steady width, `aria-live="polite"` meta, 3 short plain-English tips), and added explanatory comments to `STARTER_RULESET_MARKDOWN`.
+- **Docs & examples (`README.md`, `Decisions Rules.example.md`, `decisions.example.yaml`, `src/plugin/__tests__/yaml-templates.test.ts`):** Synced Quickstart, Commands, **Choosing Which Notes a Rule Checks**, and **Running Rules in Order (Chaining)** to the new plain-English labels.
+
 ## 0.14.2-beta.2
 
 Adds interactive, copy-pasteable YAML example chips inside the Settings **Operators & dependency rules** disclosure without crowding the Settings tab.
