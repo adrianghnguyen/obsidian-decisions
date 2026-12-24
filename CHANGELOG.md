@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## 0.15.2-beta.1
+
+- **Default `Randomize` ON in Bulk classify:** Starts sample previews shuffled for broader rule testing; turn off **Randomize** inline next to **Sample size** for predictable order.
+- **Dynamic **Time range** hint:** Updates the **Time range** description live based on whether **Sample size** and **Randomize** are active so it no longer promises newest-first order while shuffling.
+
 ## 0.15.0
 
 Stable release promoting `0.15.0-beta.1` (and `0.14.2-beta.1`–`beta.5`): Obsidian Bases-style `file.date` / `file.filename_date` / `file.mtime` keys (breaking change), broadened default date lookup with optional root `date_fields`, interactive copy-pasteable Filter & chaining guide, full plain-English UI copy pass for first-time Obsidian users, and `AGENTS.md` doc-sync rules.
