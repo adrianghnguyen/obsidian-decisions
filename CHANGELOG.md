@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## 0.16.0
+
+Simplifies **Bulk run speed** into clean plan-based presets, lowers the parallel threshold from 200 to 10 notes, adds proactive per-minute request and token pacing, and refines progress-modal pacing and slowdown copy.
+
+- **Simplified Bulk run speed presets:** Replaces the old concurrency and threshold controls with a single **Bulk run speed** dropdown: `Fast — Paid Tier 1 (recommended)` (up to 24 notes at a time, 3,600 req/min & 2.4M tokens/min), `Standard — Free tier` (up to 4 notes at a time, 160 req/min & 40k tokens/min), and `Custom…` (`Notes at a time`: 1–48; `Rate-limit pacing`: Paid Tier 1, Free tier, or Off). Legacy `bulkConcurrency` and `bulkParallelThreshold` keys are stripped on load.
+- **10-note parallel threshold:** Automatically runs parallel workers on batches of `10+` notes (down from `200`) for both Preview (dry run) and Bulk Apply.
+- **Proactive RPM & estimated-TPM pacer:** Adds a rolling 60-second request and estimated-token budget gate to `AdaptiveConcurrencyPool` (non-deadlocking on oversized notes) to stay ~20% under API limits.
+- **Clearer progress-modal pacing & rate-limit copy:** Shows `· N at a time` consistently with a muted `(pacing)` note when long notes briefly wait on the per-minute budget, and updates the retry label to `"Google asked to slow down"`.
+
 ## 0.15.2
 
 Stable release promoting `0.15.2-beta.1`: defaults **Randomize** ON in Bulk classify and syncs the **Time range** description with the toggle state.
