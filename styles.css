@@ -2774,7 +2774,7 @@ button.decisions-overview-mix-item.is-dimmed-filter {
 .decisions-yaml-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--background-modifier-border);
   background: var(--background-primary);
@@ -2784,7 +2784,7 @@ button.decisions-overview-mix-item.is-dimmed-filter {
   display: inline-flex;
   align-items: center;
   height: 26px;
-  padding: 0 11px;
+  padding: 0 9px;
   border-radius: 999px;
   border: 1px solid var(--background-modifier-border);
   background: var(--background-secondary);
@@ -2801,10 +2801,20 @@ button.decisions-overview-mix-item.is-dimmed-filter {
   border-color: color-mix(in srgb, var(--interactive-accent) 50%, var(--background-modifier-border));
 }
 
+.decisions-yaml-tab:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 1px;
+}
+
 .decisions-yaml-tab.is-active {
   background: color-mix(in srgb, var(--interactive-accent) 16%, transparent);
   border-color: color-mix(in srgb, var(--interactive-accent) 55%, transparent);
   color: var(--text-accent);
+}
+
+.decisions-yaml-panel:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: -2px;
 }
 
 .decisions-yaml-header {
@@ -2849,7 +2859,8 @@ button.decisions-overview-mix-item.is-dimmed-filter {
   margin: 0;
   padding: 12px 14px;
   max-width: 100%;
-  overflow-x: auto;
+  max-height: 360px;
+  overflow: auto;
   background: var(--background-primary-alt);
   color: var(--text-normal);
   font-family: var(--font-monospace);
@@ -2864,6 +2875,136 @@ button.decisions-overview-mix-item.is-dimmed-filter {
   padding: 0;
   font-family: inherit;
   font-size: inherit;
+}
+
+.decisions-yaml-ref {
+  border-top: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+}
+
+.decisions-yaml-ref-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  cursor: pointer;
+  list-style: none;
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-medium);
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.decisions-yaml-ref-summary-hint {
+  margin-left: auto;
+  font-weight: var(--font-normal);
+  color: var(--text-faint);
+}
+
+.decisions-yaml-ref-summary::-webkit-details-marker {
+  display: none;
+}
+
+.decisions-yaml-ref-summary::before {
+  content: "▸";
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  line-height: 1;
+  font-size: 0.95em;
+  color: var(--text-muted);
+  transform-origin: center;
+  transition: transform 0.12s ease;
+}
+
+.decisions-yaml-ref[open] > .decisions-yaml-ref-summary::before {
+  transform: rotate(90deg);
+}
+
+.decisions-yaml-ref-summary:hover,
+.decisions-yaml-ref[open] > .decisions-yaml-ref-summary {
+  color: var(--text-normal);
+}
+
+.decisions-yaml-ref-summary:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: -2px;
+}
+
+.decisions-yaml-ref-body {
+  padding: 2px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-normal);
+  line-height: 1.4;
+}
+
+.decisions-yaml-ref-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 5px 12px;
+  margin: 0;
+  align-items: baseline;
+}
+
+.decisions-yaml-ref-grid dt {
+  margin: 0;
+  font-weight: var(--font-medium);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.decisions-yaml-ref-grid dd {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 5px;
+  align-items: center;
+  min-width: 0;
+}
+
+.decisions-yaml-ref-code {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  font-family: var(--font-monospace);
+  font-size: 0.92em;
+  color: var(--text-normal);
+  white-space: nowrap;
+}
+
+.decisions-yaml-ref-note {
+  color: var(--text-muted);
+}
+
+.decisions-yaml-ref-rules {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text-muted);
+}
+
+.decisions-yaml-ref-rules code {
+  font-family: var(--font-monospace);
+  font-size: 0.92em;
+  color: var(--text-normal);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  padding: 0 4px;
+  border-radius: var(--radius-s);
+}
+
+.decisions-yaml-ref-rules strong {
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
 }
 
 /* Bulk run config Gestalt groups & unified time range panel */

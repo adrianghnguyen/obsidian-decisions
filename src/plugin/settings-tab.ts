@@ -395,7 +395,12 @@ export class DecisionsSettingTab extends PluginSettingTab {
       cls: "decisions-yaml-tabs",
       attr: { role: "tablist", "aria-label": "YAML rule templates" },
     });
-    const headerEl = card.createDiv({ cls: "decisions-yaml-header" });
+    const panelId = "decisions-yaml-tabpanel";
+    const panelEl = card.createDiv({
+      cls: "decisions-yaml-panel",
+      attr: { id: panelId, role: "tabpanel", tabindex: "0" },
+    });
+    const headerEl = panelEl.createDiv({ cls: "decisions-yaml-header" });
     const metaEl = headerEl.createDiv({ cls: "decisions-yaml-meta" });
     const summaryEl = metaEl.createDiv({ cls: "decisions-yaml-summary" });
     const hintEl = metaEl.createDiv({ cls: "decisions-yaml-hint" });
@@ -424,11 +429,12 @@ export class DecisionsSettingTab extends PluginSettingTab {
       }
     });
 
-    const preEl = card.createEl("pre", { cls: "decisions-yaml-code" });
+    const preEl = panelEl.createEl("pre", { cls: "decisions-yaml-code" });
     const codeEl = preEl.createEl("code");
+    this.renderYamlReferenceDisclosure(card);
     const tabBtns = new Map<string, HTMLButtonElement>();
 
-    const selectTemplate = (templateId: string): void => {
+    const selectTemplate = (templateId: string, focusTab = false): void => {
       const next =
         YAML_SNIPPET_TEMPLATES.find((t) => t.id === templateId) ??
         YAML_SNIPPET_TEMPLATES[0];
@@ -437,6 +443,11 @@ export class DecisionsSettingTab extends PluginSettingTab {
         const isActive = id === next.id;
         btn.toggleClass("is-active", isActive);
         btn.setAttr("aria-selected", String(isActive));
+        btn.setAttr("tabindex", isActive ? "0" : "-1");
+        if (isActive) {
+          panelEl.setAttr("aria-labelledby", btn.id);
+          if (focusTab) btn.focus();
+        }
       }
       summaryEl.setText(next.summary);
       hintEl.setText(next.pasteHint);
@@ -448,16 +459,129 @@ export class DecisionsSettingTab extends PluginSettingTab {
       copyBtn.setText("Copy YAML");
     };
 
-    for (const tpl of YAML_SNIPPET_TEMPLATES) {
+    YAML_SNIPPET_TEMPLATES.forEach((tpl, idx) => {
+      const tabId = `decisions-yaml-tab-${tpl.id}`;
       const btn = tabsEl.createEl("button", {
         text: tpl.label,
         cls: "decisions-yaml-tab",
-        attr: { type: "button", role: "tab", "aria-selected": "false" },
+        attr: {
+          id: tabId,
+          type: "button",
+          role: "tab",
+          "aria-selected": "false",
+          "aria-controls": panelId,
+          tabindex: "-1",
+        },
       });
       btn.addEventListener("click", () => selectTemplate(tpl.id));
+      btn.addEventListener("keydown", (e: KeyboardEvent) => {
+        const total = YAML_SNIPPET_TEMPLATES.length;
+        let nextIdx = -1;
+        if (e.key === "ArrowRight") nextIdx = (idx + 1) % total;
+        else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + total) % total;
+        else if (e.key === "Home") nextIdx = 0;
+        else if (e.key === "End") nextIdx = total - 1;
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          selectTemplate(YAML_SNIPPET_TEMPLATES[nextIdx].id, true);
+        }
+      });
       tabBtns.set(tpl.id, btn);
-    }
+    });
 
     selectTemplate(YAML_SNIPPET_TEMPLATES[0].id);
+  }
+
+  private renderYamlReferenceDisclosure(card: HTMLElement): void {
+    const details = card.createEl("details", { cls: "decisions-yaml-ref" });
+    const summary = details.createEl("summary", {
+      cls: "decisions-yaml-ref-summary",
+    });
+    summary.createSpan({ text: "Operators & dependency rules" });
+    summary.createSpan({
+      cls: "decisions-yaml-ref-summary-hint",
+      text: "Reference",
+    });
+
+    const body = details.createDiv({ cls: "decisions-yaml-ref-body" });
+    const grid = body.createEl("dl", { cls: "decisions-yaml-ref-grid" });
+
+    const groups: Array<{ label: string; tokens: string[]; note?: string }> = [
+      { label: "Equality & sets", tokens: ["eq", "not_eq", "in", "not_in"] },
+      {
+        label: "Lists & tags",
+        tokens: ["contains", "contains_any", "not_contains", "not_contains_any"],
+      },
+      { label: "Presence", tokens: ["exists"], note: "(true or false)" },
+      { label: "Numbers", tokens: ["lt", "lte", "gt", "gte"] },
+      {
+        label: "Dates",
+        tokens: ["before", "on_or_before", "after", "on_or_after"],
+      },
+      {
+        label: "Virtual date keys",
+        tokens: ["$date", "$filename_date", "$mtime"],
+        note: '(with date operators: "-30d", "today", ISO dates)',
+      },
+    ];
+
+    for (const group of groups) {
+      grid.createEl("dt", { text: group.label });
+      const dd = grid.createEl("dd");
+      for (const token of group.tokens) {
+        dd.createEl("code", { cls: "decisions-yaml-ref-code", text: token });
+      }
+      if (group.note) {
+        dd.createSpan({ cls: "decisions-yaml-ref-note", text: group.note });
+      }
+    }
+
+    const rules = body.createEl("ul", { cls: "decisions-yaml-ref-rules" });
+    const addRule = (parts: Array<string | { tag: "code" | "strong"; text: string }>) => {
+      const li = rules.createEl("li");
+      for (const part of parts) {
+        if (typeof part === "string") {
+          li.appendText(part);
+        } else {
+          li.createEl(part.tag, { text: part.text });
+        }
+      }
+    };
+
+    addRule([
+      { tag: "code", text: "where" },
+      " conditions are ANDed (global + ruleset) and fail closed when a property is missing — except ",
+      { tag: "code", text: "exists: false" },
+      ", ",
+      { tag: "code", text: "not_contains" },
+      ", and ",
+      { tag: "code", text: "not_contains_any" },
+      ".",
+    ]);
+    addRule([
+      { tag: "code", text: "exclude_where" },
+      " conditions are ORed and fail open when a property is missing (missing values never exclude a note).",
+    ]);
+    addRule([
+      "Normalization: ",
+      { tag: "code", text: "tags" },
+      " strips ",
+      { tag: "code", text: "#" },
+      " and compares case-insensitively; wikilinks (",
+      { tag: "code", text: "[[Target|Alias]]" },
+      ") match ",
+      { tag: "code", text: "Target" },
+      ".",
+    ]);
+    addRule([
+      { tag: "strong", text: "Inferred dependencies:" },
+      " there is no ",
+      { tag: "code", text: "depends_on" },
+      " key. Referencing another ruleset's output field in a fail-closed ",
+      { tag: "code", text: "where" },
+      " clause automatically makes it an upstream prerequisite, surfacing ",
+      { tag: "strong", text: "Needs backfill" },
+      " and chained multi-stage runs.",
+    ]);
   }
 }

@@ -195,3 +195,23 @@ rulesets:
         threshold: 0.85
         write_mode: update
         instructions: "Relies on unexplained private wikilinks or TODOs that would confuse outside readers?"
+
+  # Chained example: no depends_on: key is needed.
+  # Referencing publish-guard's fields in a fail-closed where: clause
+  # automatically infers the dependency (publish-guard -> publish-ready).
+  publish-ready:
+    description: "Stage 2: runs automatically after publish-guard clears a note."
+    glob: "Public/**/*.md"
+    version: 1
+    where:
+      contains_pii:
+        eq: false
+      work_confidential:
+        eq: false
+      contains_secrets:
+        eq: false
+    fields:
+      publish_ready:
+        type: noul
+        write_mode: update
+        instructions: "Is this note polished, complete, and ready for outside readers?"

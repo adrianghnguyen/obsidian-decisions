@@ -69,7 +69,90 @@ Raw `.yaml` / `.yml` files with a top-level `rulesets:` mapping continue to work
 ### Optional YAML Features
 - **`description:`** — Optional free-text tooltip shown on rulesets, fields, and `tag_rules` in the review UI (excluded from rule-hash invalidation).
 - **`triage_mode:`** — Fallback action below threshold (`skip_flags` | `write_flags` | `apply_best_guess`), configurable globally, per-ruleset, or per-field (`field → ruleset → root → plugin setting`). Also editable per field in Step 1 of the bulk **Dry-run preview**.
-- **`exclude` / `where` / `exclude_where`** — Filter matching notes by frontmatter conditions or date windows (`$date`, `$filename_date`, `$mtime` with relative offsets like `"-30d"` or `"today"`).
+- **`exclude` / `where` / `exclude_where`** — Filter matching notes by path globs, frontmatter conditions, or date windows (see below).
+
+### Filtering Notes (`exclude`, `where`, `exclude_where`)
+
+You can restrict which notes match a ruleset at the root level (applies to every ruleset) and/or inside an individual ruleset. Write frontmatter conditions as `<field>: { <operator>: <value> }`:
+
+```yaml
+my-ruleset:
+  glob: "Notes/**/*.md"
+  version: 1
+  exclude:
+    - "Notes/Templates/**"
+  where:
+    $date:
+      on_or_after: "-30d"
+    reviewed:
+      eq: false
+    status:
+      in: ["draft", "active"]
+    summary:
+      exists: false
+  exclude_where:
+    tags:
+      contains: "private"
+```
+
+| Category | Operators |
+| --- | --- |
+| Equality & sets | `eq`, `not_eq`, `in`, `not_in` |
+| Lists & tags | `contains`, `contains_any`, `not_contains`, `not_contains_any` |
+| Presence | `exists` (`true` or `false`) |
+| Numbers | `lt`, `lte`, `gt`, `gte` |
+| Dates | `before`, `on_or_before`, `after`, `on_or_after` |
+
+- **Combining clauses:** `exclude` globs are unioned (global + ruleset); `where` conditions are **ANDed** (every global and ruleset condition must pass); `exclude_where` conditions are **ORed** (any match excludes the note).
+- **Missing-property behavior:** In `where`, missing properties **fail closed** (the note is excluded) except for `exists: false`, `not_contains`, and `not_contains_any`. In `exclude_where`, missing properties **fail open** (never exclude the note).
+- **Virtual date keys:** Use `$date` (filename `YYYY-MM-DD` → frontmatter `date` / `file-created` / `created` → file mtime), `$filename_date`, or `$mtime`. Date values accept ISO dates (`"2026-01-01"`), `"today"`, `"yesterday"`, and relative offsets like `"-7d"`, `"-30d"`, `"-2w"`, `"-3m"`, or `"-1y"`.
+- **Value normalization:** `eq` compares booleans strictly (`eq: true` / `eq: false`), numbers numerically, and strings after normalization — `tags` strips leading `#` and compares case-insensitively, and wikilinks (`[[Target#Heading|Alias]]`) normalize to `Target`.
+
+### Chaining Rulesets (Inferred Dependencies)
+
+There is **no** `depends_on:` key. Dependencies are inferred automatically whenever one ruleset's fail-closed `where:` clause references a frontmatter field produced under another ruleset's `fields:`.
+
+```yaml
+publish-guard:
+  description: "Stage 1: flags private or confidential details."
+  glob: "Public/**/*.md"
+  version: 1
+  fields:
+    contains_pii:
+      type: noul
+      write_mode: update
+      instructions: "Contains personal addresses, phone numbers, emails, or financial/medical details?"
+    work_confidential:
+      type: noul
+      write_mode: update
+      instructions: "Contains internal employer metrics, unreleased plans, or proprietary details?"
+    contains_secrets:
+      type: noul
+      write_mode: update
+      instructions: "Looks like an API key, token, password, or private URL?"
+
+publish-ready:
+  description: "Stage 2: runs only after publish-guard clears a note."
+  glob: "Public/**/*.md"
+  version: 1
+  where:
+    contains_pii:
+      eq: false
+    work_confidential:
+      eq: false
+    contains_secrets:
+      eq: false
+  fields:
+    publish_ready:
+      type: noul
+      write_mode: update
+      instructions: "Is this note polished, complete, and ready for outside readers?"
+```
+
+When notes match `publish-ready`'s glob but are missing `publish-guard`'s fields:
+- The ruleset popover shows a **Needs backfill** badge (or **`+N backfill`** when some notes are already ready) and changes the button to **Backfill…**.
+- The bulk run modal reports how many notes are waiting on upstream prerequisites and offers **Include prerequisite: `publish-guard`** to run stages in topological order (`publish-guard → publish-ready`).
+- In **Settings → Decisions → YAML templates**, open the **Filters** tab, the **Chained** tab, or the **Operators & dependency rules** reference right inside Obsidian.
 
 ## Multi-Device State (`decisions_state`)
 

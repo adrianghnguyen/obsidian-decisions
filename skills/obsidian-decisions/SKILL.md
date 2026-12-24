@@ -75,7 +75,45 @@ daily-notes:
 ### Optional Metadata & Eligibility Filters
 
 - **`description:`** (optional free-text string on rulesets, individual fields, and `tag_rules`): displayed as info hover tooltips in the review UI. Excluded from `hashRuleset`, so editing descriptions never invalidates stamps.
-- **`exclude` / `where` / `exclude_where`** (root or per-ruleset): filter eligible notes using frontmatter operators (`eq`, `not_eq`, `in`, `not_in`, `contains`, `contains_any`, `not_contains`, `not_contains_any`, `exists`, `before`, `on_or_before`, `after`, `on_or_after`, `lt`, `lte`, `gt`, `gte`) and virtual date keys (`$date`, `$filename_date`, `$mtime` with relative windows like `"-30d"`, `"-7d"`, `"today"`, or ISO dates).
+- **`exclude` / `where` / `exclude_where`** (root or per-ruleset): filter eligible notes using path globs (`exclude`) or `<field>: { <operator>: <value> }` conditions:
+  - **Equality & sets:** `eq`, `not_eq`, `in`, `not_in`
+  - **Lists & tags:** `contains`, `contains_any`, `not_contains`, `not_contains_any`
+  - **Presence:** `exists` (`true` / `false`)
+  - **Numbers:** `lt`, `lte`, `gt`, `gte`
+  - **Dates:** `before`, `on_or_before`, `after`, `on_or_after`
+  - **Virtual date keys:** `$date` (filename `YYYY-MM-DD` → `date`/`file-created`/`created` → `mtime`), `$filename_date`, `$mtime` (accepting relative windows like `"-30d"`, `"-7d"`, `"today"`, `"yesterday"`, or ISO dates).
+- **Combining & missing-property semantics:**
+  - `exclude` globs are unioned (global + ruleset).
+  - `where` conditions are **ANDed** (global + ruleset) and **fail closed** when a property is missing — except `exists: false`, `not_contains`, and `not_contains_any`.
+  - `exclude_where` conditions are **ORed** (global + ruleset) and **fail open** when a property is missing (missing values never exclude a note).
+- **Normalization:** `eq` compares booleans strictly (`eq: true` / `eq: false`), numbers numerically, and strings after normalization (`tags` strips `#` and compares case-insensitively; wikilinks `[[Target#Heading|Alias]]` normalize to `Target`).
+
+### Chained Rulesets (Inferred Dependencies)
+
+There is **no** `depends_on:` key. Whenever ruleset B's fail-closed `where:` clause references a frontmatter field defined under ruleset A's `fields:`, the plugin automatically infers a dependency (`A → B`), builds a cycle-safe topological `stageOrder`, surfaces **Needs backfill** badges in the popover, and offers **Include prerequisite** chained multi-stage runs in the bulk modal.
+
+```yaml
+publish-guard:
+  glob: "Public/**/*.md"
+  version: 1
+  fields:
+    contains_pii:
+      type: noul
+      write_mode: update
+      instructions: "Contains personal PII or secrets?"
+
+publish-ready:
+  glob: "Public/**/*.md"
+  version: 1
+  where:
+    contains_pii:
+      eq: false
+  fields:
+    publish_ready:
+      type: noul
+      write_mode: update
+      instructions: "Is this note polished and ready for outside readers?"
+```
 
 ## Question Primitives
 

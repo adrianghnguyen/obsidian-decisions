@@ -386,20 +386,25 @@ my-ruleset:
   {
     id: "filters",
     label: "Filters",
-    summary: "Exclude paths or restrict which notes qualify using frontmatter conditions.",
+    summary: "Exclude paths or restrict which notes qualify using frontmatter conditions (eq, in, exists, contains, and more).",
     pasteHint: "Paste indented inside a ruleset alongside glob:.",
     kind: "ruleset_section",
     yaml: `exclude:
   - "Templates/**"
   - "**/Archive/**"
 where:
+  # where conditions are ANDed and fail closed when missing
+  # (except exists: false, not_contains, not_contains_any)
   $date:
     on_or_after: "-30d"
+  reviewed:
+    eq: false
   status:
     in: ["draft", "active"]
   summary:
     exists: false
 exclude_where:
+  # exclude_where conditions are ORed and fail open when missing
   tags:
     contains: "private"`,
   },
@@ -419,5 +424,45 @@ exclude_where:
   # file-created:
   #   on_or_after: "2026-01-01"
   #   on_or_before: "2026-12-31"`,
+  },
+  {
+    id: "chained-rules",
+    label: "Chained",
+    summary:
+      "There is no depends_on key — any fail-closed where condition referencing another ruleset's output field automatically creates a prerequisite dependency.",
+    pasteHint:
+      "Paste anywhere in your .md ruleset note. Running the downstream ruleset offers chained backfill.",
+    kind: "document",
+    yaml: `\`\`\`yaml
+publish-guard:
+  description: "Stage 1: flags private or confidential details."
+  glob: "Public/**/*.md"
+  version: 1
+  fields:
+    contains_pii:
+      type: noul
+      write_mode: update
+      instructions: "Contains contact, medical, or financial details?"
+    work_confidential:
+      type: noul
+      write_mode: update
+      instructions: "Contains internal metrics or unreleased plans?"
+
+publish-ready:
+  description: "Stage 2: runs after publish-guard clears a note."
+  glob: "Public/**/*.md"
+  version: 1
+  where:
+    # Referencing publish-guard's fields infers the dependency
+    contains_pii:
+      eq: false
+    work_confidential:
+      eq: false
+  fields:
+    publish_ready:
+      type: noul
+      write_mode: update
+      instructions: "Ready for outside readers?"
+\`\`\``,
   },
 ];

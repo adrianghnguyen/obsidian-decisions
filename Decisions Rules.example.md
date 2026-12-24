@@ -124,3 +124,26 @@ publish-guard:
       write_mode: update
       instructions: "Relies on unexplained private wikilinks or TODOs that would confuse outside readers?"
 ```
+
+## Publish Ready (Chained Example)
+
+There is no `depends_on:` key — referencing `publish-guard`'s output fields in a fail-closed `where:` clause automatically infers the prerequisite dependency (`publish-guard → publish-ready`) for backfill badges and chained bulk runs.
+
+```yaml
+publish-ready:
+  description: "Stage 2: runs automatically after publish-guard clears a note."
+  glob: "Public/**/*.md"
+  version: 1
+  where:
+    contains_pii:
+      eq: false
+    work_confidential:
+      eq: false
+    contains_secrets:
+      eq: false
+  fields:
+    publish_ready:
+      type: noul
+      write_mode: update
+      instructions: "Is this note polished, complete, and ready for outside readers?"
+```
