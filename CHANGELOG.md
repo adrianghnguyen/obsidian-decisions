@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## 0.14.2-beta.1
+
+Documents `where` / `eq` eligibility filters and automatically inferred rule dependencies across Settings, README, example rulesets, and the bundled Agent Skill.
+
+- **In-plugin Settings YAML templates (`src/plugin/settings.ts`, `src/plugin/settings-tab.ts`, `styles.css`):** Added `eq` and missing-property comments to the **Filters** tab, added a **Chained** two-stage ruleset template (`publish-guard` → `publish-ready`, no `depends_on` key), added a collapsible **Operators & dependency rules** reference disclosure (with grouped operator pills, missing-field/normalization semantics, and dependency rules), tightened tabs onto one row, added `max-height: 360px` on `.decisions-yaml-code` with zero horizontal clipping on **Chained**, and completed WAI-ARIA Tabs semantics (roving `tabindex`, Arrow/Home/End keys, `tabpanel`/`aria-labelledby`, `:focus-visible`).
+- **Docs, examples, skill & tests (`README.md`, `Decisions Rules.example.md`, `decisions.example.yaml`, `skills/obsidian-decisions/SKILL.md`, `src/plugin/__tests__/yaml-templates.test.ts`):** Added dedicated **Filtering Notes** and **Chaining Rulesets (Inferred Dependencies)** sections with operator tables, virtual date keys, normalization rules, and a `publish-ready` chained example verified by unit tests.
+
 ## 0.14.0
 
 Stable release promoting `0.14.0-beta.1`: bulk-first Style C status-bar popover, Step 1 dynamic swimlane label widths, Step 3 right-column-scoped filters with stretched note content, stronger dot-clicked active-row highlight, and UX Functional Reviewer fixes.
