@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## 0.17.0-beta.1
+
+Adds composable runtime `where`, `where_mode`, and `time_range` CLI filter parameters for `decisions:dry-run` and `decisions:apply`.
+
+- **Runtime `where` & `where_mode` CLI flags (`decisions:dry-run` and `decisions:apply`):** Supports JSON `where` clauses (validated with `validateFilterClause`) plus `where_mode=and` (default, strictly narrows even on the same property), `replace` (swaps global and ruleset `where`), and `ignore` (drops global and ruleset `where` for historical backfills while keeping `decisions_state` stamps, `decisions_skip`, `exclude`, and `exclude_where` intact).
+- **Quoting-free bulk date windows (`decisions:apply ruleset=...`):** Adds `time_range=all|last_7d|last_30d|last_90d|this_year|<from>..<to>`, `date_source=auto|filename|frontmatter|mtime`, and `date_field=<property>` wrapping `runBulkDryRun`'s existing `timeRange` option.
+- **Docs, bundled Agent Skill & tests:** Updates `README.md`, `skills/obsidian-decisions/SKILL.md` (including Windows PowerShell 5.1 quoting note), and `agent-skill.ts` CLI usage, plus unit tests in `cli-handlers.test.ts` and `runner-filters.test.ts`.
+
 ## 0.16.0
 
 Simplifies **Bulk run speed** into clean plan-based presets, lowers the parallel threshold from 200 to 10 notes, adds proactive per-minute request and token pacing, and refines progress-modal pacing and slowdown copy.
