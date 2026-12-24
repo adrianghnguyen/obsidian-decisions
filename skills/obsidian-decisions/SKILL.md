@@ -22,13 +22,20 @@ model: gemini-decision-2
 
 ```yaml
 daily-notes:
+  description: "Classifies daily journal entries into theme, mood, and open blockers."
   glob: "Daily Notes/*.md"
   version: 1
   auto_apply_threshold: 0.85
-  triage_mode: write_flags        # optional: write_flags | skip_flags | apply_best_guess
+  triage_mode: skip_flags         # optional: write_flags | skip_flags | apply_best_guess
+  exclude:
+    - "Daily Notes/Templates/**"
+  where:
+    $date:
+      on_or_after: "-30d"
   fields:
     primary_theme:
       type: choice
+      description: "Primary focus area for the day."
       write_mode: fill_if_empty   # or: update
       instructions: "Pick the main theme of this daily note."
       criteria:
@@ -36,7 +43,9 @@ daily-notes:
         personal: "Family, errands, hobbies, or reflection"
     mood:
       type: score
+      description: "Overall emotional tone on a 1–5 scale."
       write_mode: fill_if_empty
+      triage_mode: apply_best_guess # optional per-field override
       instructions: "Rate overall mood."
       criteria:
         - "1 - Very low"
@@ -54,6 +63,7 @@ daily-notes:
       threshold: 0.85
       instructions: "Contains personal PII or secrets?"
   tag_rules:
+    description: "Controlled topic tags appended when confident."
     threshold: 0.80
     write_mode: append_tags
     candidates:
@@ -61,6 +71,11 @@ daily-notes:
       "#decision": "Records an explicit decision"
 ```
 ````
+
+### Optional Metadata & Eligibility Filters
+
+- **`description:`** (optional free-text string on rulesets, individual fields, and `tag_rules`): displayed as info hover tooltips in the review UI. Excluded from `hashRuleset`, so editing descriptions never invalidates stamps.
+- **`exclude` / `where` / `exclude_where`** (root or per-ruleset): filter eligible notes using frontmatter operators (`eq`, `not_eq`, `in`, `not_in`, `contains`, `contains_any`, `not_contains`, `not_contains_any`, `exists`, `before`, `on_or_before`, `after`, `on_or_after`, `lt`, `lte`, `gt`, `gte`) and virtual date keys (`$date`, `$filename_date`, `$mtime` with relative windows like `"-30d"`, `"-7d"`, `"today"`, or ISO dates).
 
 ## Question Primitives
 
@@ -75,18 +90,20 @@ daily-notes:
 2. **Respect `decisions_state`:** Processed notes carry a flat YAML string list:
    ```yaml
    decisions_state:
-     - daily-notes@v1:a4f9c12b
-     - inbox-triage@v1
+     - daily-notes@v1#9c2f1a8b:a4f9c12b
+     - inbox-triage@v1#3d71e4c0
    ```
-   - The 8-character hash covers the **Markdown body only** (frontmatter stripped), so YAML edits never re-trigger classification.
+   - The `#<ruleHash>` segment is an 8-character hash over the semantic ruleset config (`fields`, `tag_rules`, thresholds, `triage_mode`, `model`), excluding eligibility filters, comments, and `description`. The `:<bodyHash>` segment covers the **Markdown body only** (frontmatter stripped), so YAML edits never re-trigger classification.
+   - Enables 4-state detection: `unseen` (`new`), `up_to_date`, `note_changed`, and `rule_changed`.
    - Set `track_body_hash: false` on run-once workflows (e.g., `inbox-triage`).
    - **Never hand-edit hashes.** To force re-processing one note, remove its pill in Properties (or run Force re-classify). To opt a note out permanently, set `decisions_skip: true`.
 3. **Bump `version` on schema/rubric changes:** Whenever you change instructions, criteria, or add a field, increment `version` (e.g., `1` → `2`) so incremental catch-up knows which notes need re-evaluation.
-4. **Control low-confidence triage noise (`triage_mode`):** Optional at root or per-ruleset (default: plugin setting `defaultTriageMode`, initially `skip_flags`).
+4. **Control low-confidence fallback behavior (`triage_mode`):** Optional at **field**, **ruleset**, and **root** levels (precedence: `field → ruleset → root → plugin setting defaultTriageMode`, initially `skip_flags`).
    - `skip_flags` — leave uncertain fields blank and omit `needs_triage` / `triage_suggestions` (default).
    - `write_flags` — leave uncertain fields blank and write `needs_triage: true` + `triage_suggestions` when confidence falls below threshold.
    - `apply_best_guess` — write the AI's top guess for empty uncertain (or `write_mode: update`) fields even though confidence is below threshold, omitting review flags. Never overwrites existing `fill_if_empty` values.
-5. **Dry-run before bulk edits:** Test new/edited rulesets on one note with dry-run preview first, then run **Bulk classify / backfill** with a small cap (`20` or `50`). Capped batches resume cleanly via `decisions_state`.
+   - In the bulk **Dry-run preview**, Step 1 lets you override both `threshold` and fallback (`triage_mode`) per field (inheriting from **Ruleset default** unless customized) and save changes back to YAML.
+5. **Dry-run before bulk edits:** Test new/edited rulesets on one note with dry-run preview first, then run **Decisions: Run ruleset…** (or click the status bar item) with a small sample size (default `10`; presets `5 / 10 / 20 / 50 / 100 / All`). Bulk runs also support missing-field-only targeting, prerequisite backfill diagnostics & chained multi-stage backfills when a ruleset's `where` clause depends on another ruleset's output fields, and adaptive parallel concurrency (steps down on HTTP 429). Capped batches resume cleanly via `decisions_state`.
 6. **Secrets stay in Keychain:** Never place API keys inside `data.json`, `decision-plugin.md`, or `.agents/`. The plugin reads the key from Obsidian Secret Storage (`app.secretStorage`, default ID `gemini-api-key`).
 
 ## Obsidian CLI Commands
@@ -104,7 +121,7 @@ obsidian vault="<VaultName>" decisions:validate format=json
 
 # Run a single-note dry run (returns calibrated probabilities, proposed overwrites, summary, + unified diff, writes nothing)
 obsidian vault="<VaultName>" decisions:dry-run path="Daily Notes/2026-12-20.md" format=text
-obsidian vault="<VaultName>" decisions:dry-run path="Daily Notes/2026-12-20.md" force=true fields=mood,primary_theme existing=respect_rules changed_only=true format=json
+obsidian vault="<VaultName>" decisions:dry-run path="Daily Notes/2026-12-20.md" force=true fields=mood,primary_theme existing=respect_rules changed_only=true ignore-filters=true format=json
 obsidian vault="<VaultName>" decisions:dry-run path="Daily Notes/2026-12-20.md" force=true existing=overwrite_changed format=json
 
 # Apply evaluations with safety guards (confirm=true required for ruleset=... or existing=overwrite_changed)
@@ -121,6 +138,7 @@ obsidian vault="<VaultName>" decisions:install-skill
 - `existing=respect_rules` (default) — honors YAML `write_mode`, excludes `fill_if_empty` existing values from `fieldPatches` / `diff`, and still populates `proposedValue`, `wouldChange`, `meetsThreshold`, `delta`, and `proposedOverwrites`.
 - `existing=review_overwrites` or `overwrite_changed` — includes eligible changed values (`meetsThreshold && wouldChange`) in `fieldPatches` / `diff` for preview.
 - `changed_only=true` — filters text output and `fieldEvaluations` listing to fields where `wouldChange === true`.
+- `ignore-filters=true` — bypasses `exclude`, `where`, and `exclude_where` eligibility filters for the dry run.
 - JSON adds: `existingMode`, `fieldsFilter`, `summary` (`evaluated`, `wouldChange`, `unchanged`, `triage`, `apply`, `kept`), `plans[].proposedOverwrites`, and per-field `wouldChange`, `meetsThreshold`, `delta`.
 
 ### `decisions:apply` Safety Guards
@@ -138,4 +156,4 @@ obsidian vault="<VaultName>" decisions:install-skill
 2. Edit the ruleset note (`decision-plugin.md` or configured path) — bump `version` when changing rubrics or adding fields.
 3. Run `decisions:validate` to confirm zero syntax or schema errors.
 4. Run `decisions:dry-run path="..."` on 1–2 representative notes to inspect probabilities, triage flags, and unified diffs.
-5. Remind the user to run **Bulk classify / backfill (dry-run & approve)…** in Obsidian with a capped batch (`20–50`) before approving writes across large folders.
+5. Remind the user to run **Decisions: Run ruleset…** in Obsidian with a small sample size (default `10`, presets `5 / 10 / 20 / 50 / 100 / All`) before approving writes across large folders.

@@ -8,6 +8,7 @@ import {
   classifyDistributionEntry,
   countEvaluationsMeetingThreshold,
   formatFieldChangeLabel,
+  getWrittenFieldConfidence,
   isGuessSelectableEvaluation,
   makeOverwriteKey,
   renderBulkDryRunMarkdownReport,
@@ -817,5 +818,284 @@ describe("diff helpers", () => {
     });
     const [overview] = summarizeBulkFieldOverviews([{ plans: [plan] }]);
     expect(overview.description).toBe("Overall emotional tone from 1 to 10.");
+  });
+
+  it("applies per-field triage_mode overrides, null inherit reset, and applyDefaultTriageModes", () => {
+    const plan = makePlan({
+      rulesetId: "daily",
+      defaultTriageMode: "skip_flags",
+      fieldPatches: {},
+      triageSuggestions: [
+        "mood: calm (0.72)",
+        "status: todo (0.74)",
+        "category: work (0.79)",
+      ],
+      fieldEvaluations: [
+        {
+          field: "mood",
+          type: "choice",
+          status: "triage",
+          fieldTriageMode: "apply_best_guess",
+          writeMode: "fill_if_empty",
+          proposedValue: "calm",
+          wouldChange: true,
+          meetsThreshold: false,
+          probabilityOrConfidence: 0.72,
+          thresholdUsed: 0.85,
+          triageMessage: "mood: calm (0.72)",
+        },
+        {
+          field: "status",
+          type: "choice",
+          status: "triage",
+          writeMode: "fill_if_empty",
+          proposedValue: "todo",
+          wouldChange: true,
+          meetsThreshold: false,
+          probabilityOrConfidence: 0.74,
+          thresholdUsed: 0.85,
+          triageMessage: "status: todo (0.74)",
+        },
+        {
+          field: "category",
+          type: "choice",
+          status: "triage",
+          writeMode: "fill_if_empty",
+          proposedValue: "work",
+          wouldChange: true,
+          meetsThreshold: false,
+          probabilityOrConfidence: 0.79,
+          thresholdUsed: 0.85,
+          triageMessage: "category: work (0.79)",
+        },
+      ],
+    });
+
+    // applyDefaultTriageModes respects saved fieldTriageMode while others inherit skip_flags
+    const [defaultApplied] = applyDefaultTriageModes([plan]);
+    expect(defaultApplied.fieldPatches).toEqual({ mood: "calm" });
+    expect(defaultApplied.fieldEvaluations.find((e) => e.field === "mood")?.appliedBestGuess).toBe(true);
+    expect(defaultApplied.fieldEvaluations.find((e) => e.field === "status")?.triageSkipped).toBe(true);
+    expect(defaultApplied.fieldEvaluations.find((e) => e.field === "category")?.triageSkipped).toBe(true);
+    expect(defaultApplied.triageSuggestions).toEqual([]);
+
+    // Explicit field override + null reset to inherit ruleset override
+    const fieldModes = new Map([
+      [makeOverwriteKey("daily", "mood"), null],
+      [makeOverwriteKey("daily", "status"), "write_flags" as const],
+    ]);
+    const rulesetModes = new Map([["daily", "skip_flags" as const]]);
+    const [overridden] = applyTriageMode(
+      [plan],
+      "apply_best_guess",
+      undefined,
+      fieldModes,
+      rulesetModes
+    );
+    expect(overridden.fieldPatches).toEqual({});
+    expect(overridden.fieldEvaluations.find((e) => e.field === "mood")?.triageSkipped).toBe(true);
+    expect(overridden.fieldEvaluations.find((e) => e.field === "status")?.triageSkipped).toBeUndefined();
+    expect(overridden.fieldEvaluations.find((e) => e.field === "category")?.triageSkipped).toBe(true);
+    expect(overridden.triageSuggestions).toEqual(["status: todo (0.74)"]);
+  });
+
+  it("matches written field values 1:1 with summarizeBulkFieldOverviews via getWrittenFieldConfidence", () => {
+    const items = [
+      // Confident apply (true, 0.94)
+      {
+        path: "a.md",
+        plans: [
+          makePlan({
+            rulesetId: "notes",
+            fieldPatches: { is_work: true },
+            fieldEvaluations: [
+              {
+                field: "is_work",
+                type: "noul",
+                status: "apply",
+                writeMode: "fill_if_empty",
+                proposedValue: true,
+                wouldChange: true,
+                meetsThreshold: true,
+                probabilityOrConfidence: 0.94,
+                thresholdUsed: 0.85,
+              },
+            ],
+          }),
+        ],
+      },
+      // Best-guess promotion (true, 0.68)
+      {
+        path: "b.md",
+        plans: [
+          makePlan({
+            rulesetId: "notes",
+            fieldPatches: { is_work: true },
+            fieldEvaluations: [
+              {
+                field: "is_work",
+                type: "noul",
+                status: "triage",
+                appliedBestGuess: true,
+                writeMode: "fill_if_empty",
+                proposedValue: true,
+                wouldChange: true,
+                meetsThreshold: false,
+                probabilityOrConfidence: 0.68,
+                thresholdUsed: 0.85,
+              },
+            ],
+          }),
+        ],
+      },
+      // Existing preserved (skip_existing) — must NOT match
+      {
+        path: "c.md",
+        plans: [
+          makePlan({
+            rulesetId: "notes",
+            fieldPatches: { is_work: true },
+            fieldEvaluations: [
+              {
+                field: "is_work",
+                type: "noul",
+                status: "skip_existing",
+                writeMode: "fill_if_empty",
+                existingValue: true,
+                proposedValue: true,
+                wouldChange: false,
+                meetsThreshold: true,
+                probabilityOrConfidence: 0.99,
+                thresholdUsed: 0.85,
+              },
+            ],
+          }),
+        ],
+      },
+      // Below threshold, NOT written — must NOT match
+      {
+        path: "d.md",
+        plans: [
+          makePlan({
+            rulesetId: "notes",
+            fieldPatches: {},
+            fieldEvaluations: [
+              {
+                field: "is_work",
+                type: "noul",
+                status: "triage",
+                triageSkipped: true,
+                writeMode: "fill_if_empty",
+                proposedValue: true,
+                wouldChange: true,
+                meetsThreshold: false,
+                probabilityOrConfidence: 0.61,
+                thresholdUsed: 0.85,
+              },
+            ],
+          }),
+        ],
+      },
+      // Missing answer — must NOT match
+      {
+        path: "e.md",
+        plans: [
+          makePlan({
+            rulesetId: "notes",
+            fieldPatches: { is_work: true },
+            fieldEvaluations: [
+              {
+                field: "is_work",
+                type: "noul",
+                status: "missing_answer",
+                writeMode: "fill_if_empty",
+                proposedValue: true,
+                wouldChange: false,
+                meetsThreshold: false,
+                probabilityOrConfidence: 0.5,
+                thresholdUsed: 0.85,
+              },
+            ],
+          }),
+        ],
+      },
+      // Different ruleset with same field name — must NOT match "notes"
+      {
+        path: "f.md",
+        plans: [
+          makePlan({
+            rulesetId: "other",
+            fieldPatches: { is_work: true },
+            fieldEvaluations: [
+              {
+                field: "is_work",
+                type: "noul",
+                status: "apply",
+                writeMode: "fill_if_empty",
+                proposedValue: true,
+                wouldChange: true,
+                meetsThreshold: true,
+                probabilityOrConfidence: 0.91,
+                thresholdUsed: 0.85,
+              },
+            ],
+          }),
+        ],
+      },
+      // Different written value (false)
+      {
+        path: "g.md",
+        plans: [
+          makePlan({
+            rulesetId: "notes",
+            fieldPatches: { is_work: false },
+            fieldEvaluations: [
+              {
+                field: "is_work",
+                type: "noul",
+                status: "apply",
+                writeMode: "fill_if_empty",
+                proposedValue: false,
+                wouldChange: true,
+                meetsThreshold: true,
+                probabilityOrConfidence: 0.88,
+                thresholdUsed: 0.85,
+              },
+            ],
+          }),
+        ],
+      },
+    ];
+
+    expect(getWrittenFieldConfidence(items[0], "notes", "is_work", "true")).toBe(0.94);
+    expect(getWrittenFieldConfidence(items[1], "notes", "is_work", "true")).toBe(0.68);
+    expect(getWrittenFieldConfidence(items[2], "notes", "is_work", "true")).toBeNull();
+    expect(getWrittenFieldConfidence(items[3], "notes", "is_work", "true")).toBeNull();
+    expect(getWrittenFieldConfidence(items[4], "notes", "is_work", "true")).toBeNull();
+    expect(getWrittenFieldConfidence(items[5], "notes", "is_work", "true")).toBeNull();
+    expect(getWrittenFieldConfidence(items[6], "notes", "is_work", "true")).toBeNull();
+    expect(getWrittenFieldConfidence(items[6], "notes", "is_work", "false")).toBe(0.88);
+
+    const overviews = summarizeBulkFieldOverviews(items);
+    const notesOverview = overviews.find(
+      (o) => o.rulesetId === "notes" && o.field === "is_work"
+    );
+    expect(notesOverview).toBeDefined();
+    for (const entry of notesOverview!.appliedEntries) {
+      const matched = items.filter(
+        (it) => getWrittenFieldConfidence(it, "notes", "is_work", entry.label) !== null
+      );
+      expect(matched.length).toBe(entry.count);
+    }
+
+    // Verify ascending confidence sort surfaces borderline best-guess first
+    const sortedTrue = items
+      .map((it) => ({
+        path: it.path,
+        conf: getWrittenFieldConfidence(it, "notes", "is_work", "true"),
+      }))
+      .filter((x): x is { path: string; conf: number } => x.conf !== null)
+      .sort((a, b) => a.conf - b.conf || a.path.localeCompare(b.path));
+    expect(sortedTrue.map((x) => x.path)).toEqual(["b.md", "a.md"]);
   });
 });

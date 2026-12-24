@@ -136,12 +136,15 @@ Classifies daily notes into a main theme, mood score, and live blocker flag.
 
 \`\`\`yaml
 daily-notes:
+  description: "Classifies daily journal entries into theme, mood, and open blockers."
   glob: "Daily Notes/*.md"
   version: 1
   auto_apply_threshold: 0.85
+  triage_mode: skip_flags
   fields:
     primary_theme:
       type: choice
+      description: "Primary focus area for the day."
       write_mode: fill_if_empty
       instructions: "Pick the main theme of this daily note."
       criteria:
@@ -151,7 +154,9 @@ daily-notes:
         learning: "Reading, courses, or research"
     mood:
       type: score
+      description: "Overall emotional tone on a 1–5 scale."
       write_mode: fill_if_empty
+      triage_mode: apply_best_guess
       instructions: "Rate overall mood from the tone and events."
       criteria:
         - "1 - Very low"
@@ -210,12 +215,15 @@ export const STARTER_RULESET_YAML = `model: gemini-decision-2
 
 rulesets:
   daily-notes:
+    description: "Classifies daily journal entries into theme, mood, and open blockers."
     glob: "Daily Notes/*.md"
     version: 1
     auto_apply_threshold: 0.85
+    triage_mode: skip_flags
     fields:
       primary_theme:
         type: choice
+        description: "Primary focus area for the day."
         write_mode: fill_if_empty
         instructions: "Pick the main theme of this daily note."
         criteria:
@@ -225,7 +233,9 @@ rulesets:
           learning: "Reading, courses, or research"
       mood:
         type: score
+        description: "Overall emotional tone on a 1–5 scale."
         write_mode: fill_if_empty
+        triage_mode: apply_best_guess
         instructions: "Rate overall mood from the tone and events."
         criteria:
           - "1 - Very low"
@@ -291,6 +301,7 @@ export const YAML_SNIPPET_TEMPLATES: readonly YamlSnippetTemplate[] = [
     kind: "document",
     yaml: `\`\`\`yaml
 my-ruleset:
+  description: "Short note shown as a tooltip in the review UI."
   glob: "Notes/*.md"
   version: 1
   auto_apply_threshold: 0.85
@@ -298,6 +309,7 @@ my-ruleset:
   fields:
     needs_followup:
       type: noul
+      description: "Optional tooltip describing this property."
       write_mode: fill_if_empty
       instructions: "Does this note contain an open follow-up or next action?"
 \`\`\``,
@@ -310,8 +322,10 @@ my-ruleset:
     kind: "field",
     yaml: `has_action_item:
   type: noul
+  description: "Optional tooltip describing this property."
   write_mode: fill_if_empty
   threshold: 0.85
+  # triage_mode: skip_flags # optional override: skip_flags | write_flags | apply_best_guess
   instructions: "Does this note mention a concrete task I still need to do?"
   criteria:
     true_description: "Explicitly states an unfinished task, reminder, or follow-up"
@@ -325,7 +339,9 @@ my-ruleset:
     kind: "field",
     yaml: `primary_area:
   type: choice
+  description: "Optional tooltip describing this property."
   write_mode: fill_if_empty
+  # triage_mode: write_flags # optional override: skip_flags | write_flags | apply_best_guess
   instructions: "Which area does this note mainly belong to?"
   criteria:
     Work: "Job tasks, engineering, meetings, or projects"
@@ -341,7 +357,9 @@ my-ruleset:
     kind: "field",
     yaml: `mood:
   type: score
+  description: "Optional tooltip describing this property."
   write_mode: fill_if_empty
+  triage_mode: apply_best_guess # optional override: skip_flags | write_flags | apply_best_guess
   instructions: "Rate overall mood based on the tone and events in this note."
   criteria:
     - "1 - Very low"
@@ -357,6 +375,7 @@ my-ruleset:
     pasteHint: "Paste indented inside a ruleset alongside fields:.",
     kind: "ruleset_section",
     yaml: `tag_rules:
+  description: "Optional tooltip describing these tag candidates."
   threshold: 0.80
   write_mode: append_tags
   candidates:

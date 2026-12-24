@@ -21,7 +21,10 @@ CI (`.github/workflows/ci.yml`) runs `typecheck` → `test` → `build` on Node 
   - `types.ts` — Ruleset schema, Decisions API wire types, transport interface, evaluation result types.
   - `ruleset-schema.ts` — Markdown (`parseRulesetDocument`) and raw YAML (`parseRulesetYaml`) parser and validator (`yaml` package).
   - `glob.ts` — Pure glob matcher (`*`, `**`, `?`, `{a,b}`).
-  - `state.ts` — Frontmatter stripping, Web Crypto SHA-256 8-char body hashing, flat `decisions_state` list helpers, `decisions_skip`.
+  - `filter.ts` — Eligibility filter evaluation (`exclude`, `where`, `exclude_where`, operators, virtual `$date` / `$filename_date` / `$mtime` date windows).
+  - `dependencies.ts` — Ruleset dependency graph, prerequisite backfill diagnostics, and topological stage ordering.
+  - `concurrency.ts` — Adaptive bulk concurrency pool with HTTP 429 step-down.
+  - `state.ts` — Frontmatter stripping, Web Crypto SHA-256 8-char body/rule hashing, flat `decisions_state` list helpers, `decisions_skip`.
   - `decisions-client.ts` — Thin REST client over injectable `HttpTransport`.
   - `evaluator.ts` — Maps ruleset fields/tag_rules to API questions and evaluates responses into `EvaluationPlan` (handling `fill_if_empty`, `update`, `append_tags`, `needs_triage`, `decisions_state`).
   - `diff.ts` — Pure frontmatter diff simulator, bulk summary/distribution aggregator, and capped Markdown dry-run report renderer.
@@ -31,9 +34,12 @@ CI (`.github/workflows/ci.yml`) runs `typecheck` → `test` → `build` on Node 
   - `vault-applier.ts` — Atomic `app.fileManager.processFrontMatter` applier.
   - `runner.ts` — Config loader, glob matcher, single-file preview/apply, incremental vault catch-up.
   - `preview-modal.ts` — Dry-run probability inspector modal with Apply button.
-  - `bulk-modals.ts` — Capped bulk launch modal, cancellable progress modal, and summary-first paginated review modal with lazy per-file diffs and Markdown report export.
+  - `bulk-modals.ts` — Capped bulk launch modal, cancellable progress modal, and summary-first paginated review modal with per-field threshold/fallback tuning, lazy per-file diffs, and Markdown report export.
+  - `ruleset-popover.ts` — Status-bar quick popover for active note rulesets and bulk launch.
+  - `auto-run-queue.ts` — Debounced background auto-run queue.
+  - `description-tooltip.ts` — Shared hover tooltip helper for optional `description` properties.
   - `agent-skill.ts` — Bundled `skills/obsidian-decisions/SKILL.md` loader, hidden-folder `vault.adapter` installer (`.agents/skills/obsidian-decisions/SKILL.md`), and live guide builder.
-  - `cli-handlers.ts` — Registers `decisions:help`, `decisions:validate`, `decisions:dry-run`, and `decisions:install-skill` via `registerCliHandler` (no-op on mobile/older Obsidian).
+  - `cli-handlers.ts` — Registers `decisions:help`, `decisions:validate`, `decisions:dry-run`, `decisions:apply`, and `decisions:install-skill` via `registerCliHandler` (no-op on mobile/older Obsidian).
   - `file-suggest.ts` — Obsidian `AbstractInputSuggest` inline file suggester and `FuzzySuggestModal` Browse picker for `.md` / `.yaml` / `.yml` rulesets.
   - `settings-tab.ts` — `SecretComponent` picker, ruleset path with file picker + validator + example creator, model selector, per-device auto-run toggle, cooldown, Agent Skill install/copy buttons.
 - **`src/main.ts`** — Plugin entry point, commands, status bar, debounced `modify` listener.

@@ -34,6 +34,7 @@ import { matchGlob } from "../core/glob";
 import {
   parseRulesetDocument,
   updateRulesetThresholdInDocument,
+  updateRulesetTriageModeInDocument,
 } from "../core/ruleset-schema";
 import {
   classifyStampState,
@@ -1653,6 +1654,8 @@ export class DecisionsRunner {
     onlyPaths?: ReadonlySet<string>;
     thresholdOverrides?: ReadonlyMap<string, number>;
     fieldThresholdOverrides?: ReadonlyMap<string, number>;
+    rulesetTriageModeOverrides?: ReadonlyMap<string, TriageMode>;
+    fieldTriageModeOverrides?: ReadonlyMap<string, TriageMode | null>;
     /** Optional in-memory frontmatter overrides (used by chained multi-stage runs before metadataCache refreshes). */
     frontmatterOverrides?: ReadonlyMap<string, Record<string, unknown>>;
     /** Optional set of paths whose cooldown check should be bypassed (e.g. written by an earlier stage in the same chained run). */
@@ -1965,8 +1968,17 @@ export class DecisionsRunner {
             )
           : evalResult.plans;
 
-        plans = options?.triageMode
-          ? applyTriageMode(plans, options.triageMode)
+        const hasTriageOverrides =
+          Boolean(options?.rulesetTriageModeOverrides?.size) ||
+          Boolean(options?.fieldTriageModeOverrides?.size);
+        plans = options?.triageMode || hasTriageOverrides
+          ? applyTriageMode(
+              plans,
+              options?.triageMode ?? plans[0]?.defaultTriageMode ?? "write_flags",
+              undefined,
+              options?.fieldTriageModeOverrides,
+              options?.rulesetTriageModeOverrides
+            )
           : applyDefaultTriageModes(plans);
 
         if (options?.signal?.aborted) {
@@ -2172,6 +2184,44 @@ export class DecisionsRunner {
       newThreshold,
       abstract.path,
       field
+    );
+    if (result.errors.length > 0) {
+      return {
+        saved: false,
+        changed: false,
+        error: result.errors.join("; "),
+      };
+    }
+    if (!result.changed) {
+      return { saved: true, changed: false };
+    }
+
+    await this.app.vault.modify(abstract, result.updated);
+    return { saved: true, changed: true };
+  }
+
+  async updateRulesetTriageMode(
+    rulesetId: string,
+    newMode: TriageMode | null,
+    fieldName?: string
+  ): Promise<{ saved: boolean; changed: boolean; error?: string }> {
+    const { rulesetPath } = this.getSettings();
+    const abstract = this.app.vault.getAbstractFileByPath(rulesetPath);
+    if (!(abstract instanceof TFile)) {
+      return {
+        saved: false,
+        changed: false,
+        error: `Ruleset file not found at "${rulesetPath}".`,
+      };
+    }
+
+    const content = await this.app.vault.read(abstract);
+    const result = updateRulesetTriageModeInDocument(
+      content,
+      rulesetId,
+      newMode,
+      abstract.path,
+      fieldName
     );
     if (result.errors.length > 0) {
       return {

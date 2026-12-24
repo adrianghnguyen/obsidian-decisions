@@ -3,6 +3,7 @@ import {
   parseRulesetDocument,
   parseRulesetYaml,
   updateRulesetThresholdInDocument,
+  updateRulesetTriageModeInDocument,
 } from "../ruleset-schema";
 
 describe("parseRulesetYaml", () => {
@@ -736,5 +737,147 @@ rulesets:
     expect(res.errors).toContain(
       "rulesets.daily.tag_rules.description must be a string."
     );
+  });
+
+  it("parses and validates optional per-field triage_mode", () => {
+    const yamlText = `
+rulesets:
+  daily:
+    glob: "Daily/*.md"
+    version: 1
+    triage_mode: skip_flags
+    fields:
+      mood:
+        type: score
+        triage_mode: apply_best_guess
+        instructions: "Rate mood."
+        criteria:
+          - "1 - Low"
+          - "2 - High"
+      status:
+        type: choice
+        triage_mode: write_flags
+        instructions: "Pick status."
+        criteria:
+          todo: "Todo"
+          done: "Done"
+      meditation:
+        type: noul
+        triage_mode: skip_flags
+        instructions: "Meditated?"
+`;
+    const valid = parseRulesetYaml(yamlText);
+    expect(valid.errors).toEqual([]);
+    expect(valid.config?.rulesets.daily.fields.mood.triage_mode).toBe("apply_best_guess");
+    expect(valid.config?.rulesets.daily.fields.status.triage_mode).toBe("write_flags");
+    expect(valid.config?.rulesets.daily.fields.meditation.triage_mode).toBe("skip_flags");
+
+    const invalid = parseRulesetYaml(`
+rulesets:
+  daily:
+    glob: "Daily/*.md"
+    version: 1
+    fields:
+      mood:
+        type: noul
+        triage_mode: invalid_mode
+        instructions: "Check?"
+`);
+    expect(invalid.config).toBeNull();
+    expect(invalid.errors).toContain(
+      'rulesets.daily.fields.mood.triage_mode must be "write_flags", "skip_flags", or "apply_best_guess".'
+    );
+  });
+
+  it("surgically updates and clears ruleset/field triage_mode in Markdown and YAML", () => {
+    const md = `# Rules
+
+Intro prose.
+
+\`\`\`yaml
+daily:
+  glob: "Daily/*.md"
+  version: 1
+  triage_mode: skip_flags
+  fields:
+    mood:
+      type: noul
+      instructions: "Good day?" # keep comment
+\`\`\`
+`;
+    const setField = updateRulesetTriageModeInDocument(
+      md,
+      "daily",
+      "apply_best_guess",
+      "decision-plugin.md",
+      "mood"
+    );
+    expect(setField.errors).toEqual([]);
+    expect(setField.changed).toBe(true);
+    expect(setField.updated).toContain("# keep comment");
+    expect(setField.updated).toContain("triage_mode: apply_best_guess");
+
+    const noOp = updateRulesetTriageModeInDocument(
+      setField.updated,
+      "daily",
+      "apply_best_guess",
+      "decision-plugin.md",
+      "mood"
+    );
+    expect(noOp.changed).toBe(false);
+
+    const setDefault = updateRulesetTriageModeInDocument(
+      setField.updated,
+      "daily",
+      "write_flags",
+      "decision-plugin.md"
+    );
+    expect(setDefault.errors).toEqual([]);
+    expect(setDefault.changed).toBe(true);
+    expect(parseRulesetDocument(setDefault.updated, "decision-plugin.md").config?.rulesets.daily.triage_mode).toBe("write_flags");
+
+    const cleared = updateRulesetTriageModeInDocument(
+      setDefault.updated,
+      "daily",
+      null,
+      "decision-plugin.md",
+      "mood"
+    );
+    expect(cleared.errors).toEqual([]);
+    expect(cleared.changed).toBe(true);
+    expect(parseRulesetDocument(cleared.updated, "decision-plugin.md").config?.rulesets.daily.fields.mood.triage_mode).toBeUndefined();
+
+    const clearedAgain = updateRulesetTriageModeInDocument(
+      cleared.updated,
+      "daily",
+      null,
+      "decision-plugin.md",
+      "mood"
+    );
+    expect(clearedAgain.changed).toBe(false);
+
+    const rejectNullRuleset = updateRulesetTriageModeInDocument(
+      cleared.updated,
+      "daily",
+      null,
+      "decision-plugin.md"
+    );
+    expect(rejectNullRuleset.changed).toBe(false);
+    expect(rejectNullRuleset.errors.length).toBeGreaterThan(0);
+
+    const rawYaml = `
+rulesets:
+  daily:
+    glob: "Daily/*.md"
+    version: 1
+    fields:
+      mood:
+        type: noul
+        instructions: "Good day?"
+`;
+    const yamlSet = updateRulesetTriageModeInDocument(rawYaml, "daily", "write_flags", "rules.yaml", "mood");
+    expect(yamlSet.errors).toEqual([]);
+    expect(yamlSet.changed).toBe(true);
+    expect(parseRulesetDocument(yamlSet.updated, "rules.yaml").config?.rulesets.daily.fields.mood.triage_mode).toBe("write_flags");
   });
 });

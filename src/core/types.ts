@@ -40,6 +40,7 @@ export interface NoulFieldRule {
   instructions: string;
   write_mode?: WriteMode;
   threshold?: number;
+  triage_mode?: TriageMode;
   criteria?: NoulFieldCriteria;
 }
 
@@ -50,6 +51,7 @@ export interface ChoiceFieldRule {
   criteria: Record<string, string>;
   write_mode?: WriteMode;
   threshold?: number;
+  triage_mode?: TriageMode;
 }
 
 export interface ScoreFieldRule {
@@ -59,6 +61,7 @@ export interface ScoreFieldRule {
   criteria: string[];
   write_mode?: WriteMode;
   threshold?: number;
+  triage_mode?: TriageMode;
 }
 
 export type FieldRule = NoulFieldRule | ChoiceFieldRule | ScoreFieldRule;
@@ -211,6 +214,7 @@ export interface FieldEvaluation {
   status: FieldEvaluationStatus;
   writeMode?: WriteMode;
   hasCustomThreshold?: boolean;
+  fieldTriageMode?: TriageMode;
   triageSkipped?: boolean;
   appliedBestGuess?: boolean;
   existingValue?: unknown;

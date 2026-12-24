@@ -345,6 +345,17 @@ function validateFieldRule(
     }
   }
 
+  let triageMode: TriageMode | undefined;
+  if (raw.triage_mode !== undefined) {
+    if (!isTriageMode(raw.triage_mode)) {
+      errors.push(
+        `${path}.triage_mode must be "write_flags", "skip_flags", or "apply_best_guess".`
+      );
+    } else {
+      triageMode = raw.triage_mode;
+    }
+  }
+
   if (raw.flag_above !== undefined) {
     errors.push(
       `${path}.flag_above is no longer supported; use threshold with standard noul evaluation instead.`
@@ -381,6 +392,7 @@ function validateFieldRule(
       instructions: typeof raw.instructions === "string" ? raw.instructions.trim() : "",
       write_mode: writeMode,
       threshold,
+      ...(triageMode !== undefined ? { triage_mode: triageMode } : {}),
       criteria,
     } satisfies NoulFieldRule;
   }
@@ -416,6 +428,7 @@ function validateFieldRule(
       criteria,
       write_mode: writeMode,
       threshold,
+      ...(triageMode !== undefined ? { triage_mode: triageMode } : {}),
     } satisfies ChoiceFieldRule;
   }
 
@@ -445,6 +458,7 @@ function validateFieldRule(
     criteria,
     write_mode: writeMode,
     threshold,
+    ...(triageMode !== undefined ? { triage_mode: triageMode } : {}),
   } satisfies ScoreFieldRule;
 }
 
@@ -895,6 +909,192 @@ export function updateRulesetThresholdInDocument(
     }
 
     doc.setIn([...pathPrefix, "auto_apply_threshold"], rounded);
+    return { found: true, changed: true, text: doc.toString(), errors: [] };
+  };
+
+  const isMarkdownPath = filePath?.toLowerCase().endsWith(".md") ?? false;
+  FENCED_BLOCK_RE.lastIndex = 0;
+  const hasFencedBlock = FENCED_BLOCK_RE.test(content);
+  FENCED_BLOCK_RE.lastIndex = 0;
+
+  if (!isMarkdownPath && !hasFencedBlock) {
+    const res = updateYamlSnippet(content, false);
+    if (res.errors.length > 0) {
+      return { updated: content, changed: false, errors: res.errors };
+    }
+    if (!res.found) {
+      return {
+        updated: content,
+        changed: false,
+        errors: [`Ruleset "${rulesetId}" not found in file.`],
+      };
+    }
+    if (!res.changed) {
+      return { updated: content, changed: false, errors: [] };
+    }
+    const validation = parseRulesetDocument(res.text, filePath);
+    if (!validation.config) {
+      return { updated: content, changed: false, errors: validation.errors };
+    }
+    return { updated: res.text, changed: true, errors: [] };
+  }
+
+  // Markdown: scan fenced blocks first
+  const fmMatch = content.match(FRONTMATTER_RE);
+  const bodyOffset = fmMatch ? fmMatch[0].length : 0;
+  const body = content.slice(bodyOffset);
+
+  const blockRe = /(```[ \t]*(?:yaml|yml|decisions)[ \t]*\r?\n)([\s\S]*?)(```)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = blockRe.exec(body)) !== null) {
+    const opener = match[1];
+    const blockText = match[2];
+    const res = updateYamlSnippet(blockText, true);
+    if (res.errors.length > 0) {
+      return { updated: content, changed: false, errors: res.errors };
+    }
+    if (res.found) {
+      if (!res.changed) {
+        return { updated: content, changed: false, errors: [] };
+      }
+      const absStart = bodyOffset + match.index + opener.length;
+      const absEnd = absStart + blockText.length;
+      const updated = content.slice(0, absStart) + res.text + content.slice(absEnd);
+      const validation = parseRulesetDocument(updated, filePath);
+      if (!validation.config) {
+        return { updated: content, changed: false, errors: validation.errors };
+      }
+      return { updated, changed: true, errors: [] };
+    }
+  }
+
+  // Fallback: check frontmatter `rulesets.<rulesetId>`
+  if (fmMatch) {
+    const fullFm = fmMatch[0];
+    const fmYaml = fmMatch[1];
+    const innerOffset = fullFm.indexOf(fmYaml);
+    const res = updateYamlSnippet(fmYaml, false);
+    if (res.errors.length > 0) {
+      return { updated: content, changed: false, errors: res.errors };
+    }
+    if (res.found) {
+      if (!res.changed) {
+        return { updated: content, changed: false, errors: [] };
+      }
+      const absEnd = innerOffset + fmYaml.length;
+      const updated =
+        content.slice(0, innerOffset) + res.text.trimEnd() + content.slice(absEnd);
+      const validation = parseRulesetDocument(updated, filePath);
+      if (!validation.config) {
+        return { updated: content, changed: false, errors: validation.errors };
+      }
+      return { updated, changed: true, errors: [] };
+    }
+  }
+
+  return {
+    updated: content,
+    changed: false,
+    errors: [`Ruleset "${rulesetId}" not found in ruleset file.`],
+  };
+}
+
+/**
+ * Surgically updates `triage_mode` on a ruleset or an individual field inside a
+ * raw YAML ruleset file or a Markdown note's matching fenced YAML block (or
+ * frontmatter), preserving surrounding prose, comments, and sibling rulesets.
+ * Passing `newMode: null` with a `fieldName` deletes the field override so it
+ * inherits the ruleset default. Re-validates the full document before returning.
+ */
+export function updateRulesetTriageModeInDocument(
+  content: string,
+  rulesetId: string,
+  newMode: TriageMode | null,
+  filePath?: string,
+  fieldName?: string
+): { updated: string; changed: boolean; errors: string[] } {
+  if (fieldName === undefined && newMode === null) {
+    return {
+      updated: content,
+      changed: false,
+      errors: ['Ruleset triage_mode must be "write_flags", "skip_flags", or "apply_best_guess".'],
+    };
+  }
+  if (newMode !== null && !isTriageMode(newMode)) {
+    return {
+      updated: content,
+      changed: false,
+      errors: [
+        `triage_mode must be "write_flags", "skip_flags", or "apply_best_guess" (got "${String(newMode)}").`,
+      ],
+    };
+  }
+
+  const updateYamlSnippet = (
+    yamlText: string,
+    allowShorthand: boolean
+  ): { found: boolean; changed: boolean; text: string; errors: string[] } => {
+    const doc = parseDocument(yamlText);
+    if (doc.errors.length > 0) {
+      return {
+        found: false,
+        changed: false,
+        text: yamlText,
+        errors: doc.errors.map((e) => e.message),
+      };
+    }
+
+    let pathPrefix: string[] | null = null;
+    if (doc.hasIn(["rulesets", rulesetId])) {
+      pathPrefix = ["rulesets", rulesetId];
+    } else if (
+      allowShorthand &&
+      rulesetId !== "model" &&
+      rulesetId !== "triage_mode" &&
+      rulesetId !== "exclude" &&
+      rulesetId !== "where" &&
+      rulesetId !== "exclude_where" &&
+      doc.has(rulesetId)
+    ) {
+      pathPrefix = [rulesetId];
+    }
+
+    if (!pathPrefix) {
+      return { found: false, changed: false, text: yamlText, errors: [] };
+    }
+
+    if (fieldName !== undefined) {
+      const fieldPath = [...pathPrefix, "fields", fieldName];
+      if (!doc.hasIn(fieldPath)) {
+        return {
+          found: true,
+          changed: false,
+          text: yamlText,
+          errors: [`Field "${fieldName}" not found in ruleset "${rulesetId}".`],
+        };
+      }
+      const keyPath = [...fieldPath, "triage_mode"];
+      const current = doc.getIn(keyPath);
+      if (newMode === null) {
+        if (current === undefined) {
+          return { found: true, changed: false, text: yamlText, errors: [] };
+        }
+        doc.deleteIn(keyPath);
+        return { found: true, changed: true, text: doc.toString(), errors: [] };
+      }
+      if (current === newMode) {
+        return { found: true, changed: false, text: yamlText, errors: [] };
+      }
+      doc.setIn(keyPath, newMode);
+      return { found: true, changed: true, text: doc.toString(), errors: [] };
+    }
+
+    const keyPath = [...pathPrefix, "triage_mode"];
+    const current = doc.getIn(keyPath);
+    if (current === newMode) {
+      return { found: true, changed: false, text: yamlText, errors: [] };
+    }
+    doc.setIn(keyPath, newMode);
     return { found: true, changed: true, text: doc.toString(), errors: [] };
   };
 

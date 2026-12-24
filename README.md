@@ -13,7 +13,7 @@ Zero output tokens, calibrated probabilities, controlled tags, confidence-gated 
 2. Enable **Decisions** in Obsidian → Settings → Community plugins.
 3. Add your Google AI Studio API key in **Settings → General → Keychain** (default secret ID: `gemini-api-key`), then select it in **Settings → Decisions**.
 4. In **Settings → Decisions**, pick an existing note or `.yaml` file using the inline file suggester or **Browse** modal, or click **Create example** to create a starter `decision-plugin.md` note (based on [`Decisions Rules.example.md`](./Decisions%20Rules.example.md)). Raw `.yaml` files are also supported (see [`decisions.example.yaml`](./decisions.example.yaml)).
-5. Open a note matching one of your ruleset globs and run **Decisions: Classify active note (dry-run preview)**.
+5. Open a note matching one of your ruleset globs and run **Decisions: Classify active note** (or click the status bar item).
 
 ## Ruleset Format (Markdown or YAML)
 
@@ -66,17 +66,23 @@ Raw `.yaml` / `.yml` files with a top-level `rulesets:` mapping continue to work
 - **`score`**: Ordered rubric over 2–255 levels. If the winning level label starts with an integer (e.g., `"1 - Very low"`), that integer is written; otherwise the 0-based index is written.
 - **`tag_rules`**: Controlled multi-label tagging where each candidate tag is evaluated as a batched `noul` question and appended to frontmatter `tags` only if its probability meets `threshold`.
 
+### Optional YAML Features
+- **`description:`** — Optional free-text tooltip shown on rulesets, fields, and `tag_rules` in the review UI (excluded from rule-hash invalidation).
+- **`triage_mode:`** — Fallback action below threshold (`skip_flags` | `write_flags` | `apply_best_guess`), configurable globally, per-ruleset, or per-field (`field → ruleset → root → plugin setting`). Also editable per field in Step 1 of the bulk **Dry-run preview**.
+- **`exclude` / `where` / `exclude_where`** — Filter matching notes by frontmatter conditions or date windows (`$date`, `$filename_date`, `$mtime` with relative offsets like `"-30d"` or `"today"`).
+
 ## Multi-Device State (`decisions_state`)
 
 Processed rulesets are stamped directly in each note's frontmatter as a flat list of strings (friendly with Obsidian's Properties UI):
 
 ```yaml
 decisions_state:
-  - daily-notes@v1:a4f9c12b
-  - inbox-triage@v1
+  - daily-notes@v1#9c2f1a8b:a4f9c12b
+  - inbox-triage@v1#3d71e4c0
 ```
 
-- The 8-character hash covers the **Markdown body only** (frontmatter stripped), so updating YAML never causes re-classification loops.
+- The `#<ruleHash>` segment is an 8-character hash over semantic ruleset config (`fields`, `tag_rules`, thresholds, `triage_mode`, `model`), enabling 4-state detection (`new`, `up_to_date`, `note_changed`, `rule_changed`).
+- The `:<bodyHash>` segment covers the **Markdown body only** (frontmatter stripped), so updating YAML never causes re-classification loops.
 - Set `track_body_hash: false` on run-once workflows (e.g., `inbox-triage`).
 - Bumping a ruleset's `version` invalidates old stamps and enables clean incremental backfills.
 - Add `decisions_skip: true` to any note's YAML to opt it out completely.
@@ -84,11 +90,10 @@ decisions_state:
 
 ## Commands
 
-- **Classify active note (dry-run preview)** — Inspect calibrated probabilities and proposed patches before writing.
-- **Classify active note (apply now)** — Evaluate and apply matching rulesets immediately.
-- **Force re-classify active note (preview)** — Ignore `decisions_state` stamps and preview a fresh evaluation.
-- **Run incremental catch-up across vault** — When **Require dry-run approval for bulk runs** is enabled (default), evaluates up to your batch cap (default `50`) and opens the summary + lazy diff review modal before writing anything.
-- **Bulk classify / backfill (dry-run & approve)…** — Choose a ruleset (or all), optional single-field backfill, batch cap (`20` / `50` / `100` / `250` / `All`), and force re-evaluation. Supports value distributions, triage filtering, collapsed lazy per-file diffs (paginated at 50 rows/page), Markdown report export, and a stale-edit guard that skips notes modified after the dry run.
+- **Run ruleset…** — Launch bulk classification or backfill for a chosen ruleset (or all). Configure sample size (default `10`; presets `5 / 10 / 20 / 50 / 100 / All`), missing-field-only targeting, existing-value handling, and force re-evaluation. When **Preview before applying to multiple notes** is enabled (default), opens the interactive review modal with per-field confidence tuning, per-field fallback overrides, prerequisite backfill diagnostics & chained multi-stage backfills, adaptive parallel concurrency (steps down on HTTP 429), paginated lazy diffs, Markdown report export, and a stale-edit guard.
+- **Classify active note** — Evaluate the current note and inspect probabilities and proposed patches before writing.
+- **Open ruleset note** — Open the configured ruleset note or YAML file.
+- **Initialize ruleset** — Create a starter `decision-plugin.md` (or `.yaml`) file if missing.
 
 ## Agent Skill & Obsidian CLI
 
@@ -99,7 +104,8 @@ The plugin bundles a single-source-of-truth Agent Skill ([`skills/obsidian-decis
 - **Obsidian CLI commands** (registered via `registerCliHandler`; run serially):
   - `obsidian decisions:help [format=markdown|json]` — Returns live vault config (`rulesetPath`, `model`, loaded rulesets) plus the bundled Agent Skill.
   - `obsidian decisions:validate [format=text|json]` — Validates your configured ruleset note or YAML file.
-  - `obsidian decisions:dry-run path="<note.md>" [force=true] [format=text|json]` — Runs a non-destructive single-note dry run and returns probabilities + unified diff.
+  - `obsidian decisions:dry-run path="<note.md>" [force=true] [fields=a,b] [existing=respect_rules|review_overwrites|overwrite_changed] [changed_only=true] [ignore-filters=true] [format=text|json]` — Runs a non-destructive single-note dry run and returns probabilities + unified diff.
+  - `obsidian decisions:apply path="<note.md>" | ruleset="<id>" [fields=a,b] [force=true] [existing=respect_rules|overwrite_changed] [limit=20] [confirm=true] [format=text|json]` — Applies evaluations with confirmation guards (`confirm=true` required for ruleset runs or `existing=overwrite_changed`).
   - `obsidian decisions:install-skill` — Installs or refreshes `.agents/skills/obsidian-decisions/SKILL.md`.
 
 ## Development

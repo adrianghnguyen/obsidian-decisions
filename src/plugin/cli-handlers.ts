@@ -294,6 +294,11 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
         description: "Filter output to fields where wouldChange is true",
         required: false,
       },
+      "ignore-filters": {
+        value: "true|false",
+        description: "Bypass exclude / where / exclude_where eligibility filters",
+        required: false,
+      },
       format: {
         value: "text|json",
         description: "Output format (default: text)",
