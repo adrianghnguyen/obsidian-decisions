@@ -8,14 +8,15 @@ import {
 } from "./agent-skill";
 import { RulesetFileModal, RulesetFileSuggest } from "./file-suggest";
 import {
+  BULK_PARALLEL_THRESHOLD,
   createStarterRuleset,
-  DEFAULT_AUTO_PARALLEL_WORKERS,
-  DEFAULT_BULK_PARALLEL_THRESHOLD,
+  CUSTOM_CONCURRENCY_OPTIONS,
   getDeviceAutoRunEnabled,
   setDeviceAutoRunEnabled,
   YAML_OPERATOR_REFERENCE_GROUPS,
   YAML_SNIPPET_TEMPLATES,
-  type BulkConcurrencySetting,
+  type BulkPacingTier,
+  type BulkSpeedPreset,
   type YamlOperatorExample,
 } from "./settings";
 
@@ -281,64 +282,56 @@ export class DecisionsSettingTab extends PluginSettingTab {
           });
       });
 
-    const normalizedThreshold =
-      Number.isFinite(this.plugin.settings.bulkParallelThreshold) &&
-      this.plugin.settings.bulkParallelThreshold >= 1
-        ? Math.floor(this.plugin.settings.bulkParallelThreshold)
-        : DEFAULT_BULK_PARALLEL_THRESHOLD;
-
-    const concurrencySetting = new Setting(containerEl)
+    new Setting(containerEl)
       .setName("Bulk run speed")
       .setDesc(
-        `How many notes to check at the same time during bulk runs. Auto checks ${DEFAULT_AUTO_PARALLEL_WORKERS} at a time when ${normalizedThreshold}+ notes are waiting, and slows down automatically if Google asks it to pause.`
-      );
-    let autoOptionEl: HTMLOptionElement | null = null;
-    concurrencySetting.addDropdown((dropdown) => {
-      dropdown
-        .addOption(
-          "auto",
-          `Auto (faster for ${normalizedThreshold}+ notes)`
-        )
-        .addOption("1", "1 at a time (slowest, safest)")
-        .addOption("2", "2 at a time")
-        .addOption("4", "4 at a time")
-        .addOption("6", "6 at a time")
-        .addOption("8", "8 at a time")
-        .setValue(this.plugin.settings.bulkConcurrency)
-        .onChange(async (value) => {
-          this.plugin.settings.bulkConcurrency = value as BulkConcurrencySetting;
-          await this.plugin.saveSettings();
-          this.display();
-        });
-      autoOptionEl = dropdown.selectEl.querySelector('option[value="auto"]');
-    });
+        `Checks multiple notes at once on ${BULK_PARALLEL_THRESHOLD}+ note batches and paces long notes automatically.`
+      )
+      .addDropdown((dropdown) => {
+        dropdown
+          .addOption("tier1", "Fast — Paid Tier 1 (recommended)")
+          .addOption("free", "Standard — Free tier")
+          .addOption("custom", "Custom…")
+          .setValue(this.plugin.settings.bulkSpeedPreset)
+          .onChange(async (value) => {
+            this.plugin.settings.bulkSpeedPreset = value as BulkSpeedPreset;
+            await this.plugin.saveSettings();
+            this.display();
+          });
+      });
 
-    if (this.plugin.settings.bulkConcurrency === "auto") {
-      const thresholdSubrow = containerEl.createDiv({
+    if (this.plugin.settings.bulkSpeedPreset === "custom") {
+      const customSubrow = containerEl.createDiv({
         cls: "decisions-settings-subrow",
       });
-      new Setting(thresholdSubrow)
-        .setName("Speed up when queue reaches")
-        .setDesc(
-          `Automatically switch from 1 at a time to ${DEFAULT_AUTO_PARALLEL_WORKERS} at a time when a bulk run has at least this many notes.`
-        )
-        .addText((text) => {
-          text.inputEl.setAttr("inputmode", "numeric");
-          text
-            .setPlaceholder(String(DEFAULT_BULK_PARALLEL_THRESHOLD))
-            .setValue(String(normalizedThreshold))
+      new Setting(customSubrow)
+        .setName("Notes at a time")
+        .addDropdown((dropdown) => {
+          for (const count of CUSTOM_CONCURRENCY_OPTIONS) {
+            dropdown.addOption(String(count), String(count));
+          }
+          dropdown
+            .setValue(String(this.plugin.settings.customBulkConcurrency))
             .onChange(async (value) => {
               const parsed = Number.parseInt(value, 10);
               if (Number.isFinite(parsed) && parsed >= 1) {
-                this.plugin.settings.bulkParallelThreshold = parsed;
-                concurrencySetting.setDesc(
-                  `How many notes to check at the same time during bulk runs. Auto checks ${DEFAULT_AUTO_PARALLEL_WORKERS} at a time when ${parsed}+ notes are waiting, and slows down automatically if Google asks it to pause.`
-                );
-                if (autoOptionEl) {
-                  autoOptionEl.textContent = `Auto (faster for ${parsed}+ notes)`;
-                }
+                this.plugin.settings.customBulkConcurrency = parsed;
                 await this.plugin.saveSettings();
               }
+            });
+        });
+
+      new Setting(customSubrow)
+        .setName("Rate-limit pacing")
+        .addDropdown((dropdown) => {
+          dropdown
+            .addOption("tier1", "Paid Tier 1")
+            .addOption("free", "Free tier")
+            .addOption("off", "Off")
+            .setValue(this.plugin.settings.customBulkPacing)
+            .onChange(async (value) => {
+              this.plugin.settings.customBulkPacing = value as BulkPacingTier;
+              await this.plugin.saveSettings();
             });
         });
     }

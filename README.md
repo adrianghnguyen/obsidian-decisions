@@ -188,7 +188,7 @@ decisions_state:
 
 ## Commands
 
-- **Open Decisions panel** — Open the main Decisions panel (same as clicking the status bar) to check rule status, preview the current note, or launch a bulk run. Choose sample size (default `10`; presets `5 / 10 / 20 / 50 / 100 / All matching notes`), blank-property re-checks, existing-value handling, and chained multi-step runs. When **Preview before applying to multiple notes** is enabled (default), opens the interactive **Classification preview** with confidence sliders, low-confidence settings, automatic **Run earlier rule…** prompts, adjustable **Bulk run speed**, paginated diffs, Markdown export, and stale-edit protection.
+- **Open Decisions panel** — Open the main Decisions panel (same as clicking the status bar) to check rule status, preview the current note, or launch a bulk run. Choose sample size (default `10`; presets `5 / 10 / 20 / 50 / 100 / All matching notes`), blank-property re-checks, existing-value handling, and chained multi-step runs. When **Preview before applying to multiple notes** is enabled (default), opens the interactive **Classification preview** with confidence sliders, low-confidence settings, automatic **Run earlier rule…** prompts, simplified **Bulk run speed** presets (`Fast — Paid Tier 1`, `Standard — Free tier`, or `Custom…` with automatic pacing on `10+` note batches), paginated diffs, Markdown export, and stale-edit protection.
 - **Classify current note (preview)** — Preview classification on the current note and inspect confidence scores and proposed Property changes before anything is saved.
 - **Open rules note** — Open the configured rules note or YAML file.
 - **Create starter rules note** — Create a starter `decision-plugin.md` (or `.yaml`) file if missing.

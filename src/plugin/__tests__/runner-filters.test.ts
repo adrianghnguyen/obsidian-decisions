@@ -52,8 +52,9 @@ function makeHarness(
     requireBulkApproval: true,
     defaultBulkBatchLimit: 50,
     defaultTriageMode: "write_flags",
-    bulkConcurrency: "auto",
-    bulkParallelThreshold: 200,
+    bulkSpeedPreset: "tier1",
+    customBulkConcurrency: 24,
+    customBulkPacing: "tier1",
     debugMode: false,
   };
 

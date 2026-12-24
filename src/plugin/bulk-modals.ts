@@ -1242,7 +1242,7 @@ export class BulkRunConfigModal extends Modal {
 function formatRetryReasonLabel(reason: BulkRetryEvent["reason"]): string {
   switch (reason) {
     case "rate_limit":
-      return "Rate limited";
+      return "Google asked to slow down";
     case "network":
       return "Network error";
     default:
@@ -1255,6 +1255,7 @@ class RetryCountdownController {
   private timer: number | null = null;
   private deadlineMs = 0;
   private event: BulkRetryEvent | null = null;
+  private pacingText = "";
 
   constructor(el: HTMLElement) {
     this.el = el;
@@ -1264,6 +1265,7 @@ class RetryCountdownController {
     this.stop();
     this.event = event;
     this.deadlineMs = Date.now() + Math.max(0, event.delayMs);
+    this.el.removeClass("is-pacing");
     this.render();
     this.timer = window.setInterval(() => {
       if (!this.event) {
@@ -1292,9 +1294,26 @@ class RetryCountdownController {
     );
   }
 
+  updatePacing(waitMs: number | undefined, tierLabel?: string): void {
+    if (this.event) {
+      return;
+    }
+    if (waitMs && waitMs > 0) {
+      const seconds = Math.max(1, Math.ceil(waitMs / 1000));
+      const label = tierLabel ? `${tierLabel} ` : "";
+      this.pacingText = `Pacing long notes to stay within your ${label}per-minute limit (resuming in ${seconds}s)…`;
+      this.el.addClass("is-pacing");
+      this.el.setText(this.pacingText);
+    } else if (this.pacingText) {
+      this.pacingText = "";
+      this.el.removeClass("is-pacing");
+      this.el.setText("");
+    }
+  }
+
   clearIfCompleted(completedPath: string): void {
     if (!this.event) {
-      if (this.el.textContent && Date.now() >= this.deadlineMs) {
+      if (!this.pacingText && this.el.textContent && Date.now() >= this.deadlineMs) {
         this.el.setText("");
       }
       return;
@@ -1306,6 +1325,8 @@ class RetryCountdownController {
 
   clear(): void {
     this.stop();
+    this.pacingText = "";
+    this.el.removeClass("is-pacing");
     this.el.setText("");
   }
 
@@ -1402,11 +1423,15 @@ export class BulkDryRunProgressModal extends Modal {
         },
         onProgress: (p) => {
           this.retryCountdown?.clearIfCompleted(p.currentPath);
+          this.retryCountdown?.updatePacing(p.pacingWaitMs, p.pacingTierLabel);
           const capLabel = p.cap !== null ? ` / ${p.cap}` : "";
+          const pacingSuffix = p.pacingWaitMs && p.pacingWaitMs > 0 ? " (pacing)" : "";
           const parallelLabel =
             p.activeConcurrency && p.activeConcurrency > 1
-              ? ` · ${p.activeConcurrency} parallel`
-              : "";
+              ? ` · ${p.activeConcurrency} at a time${pacingSuffix}`
+              : pacingSuffix
+                ? ` ·${pacingSuffix}`
+                : "";
           statusEl.setText(
             `Checked ${p.evaluated}${capLabel} notes · Scanned ${p.scanned} of ${p.totalCandidates}${parallelLabel}`
           );
@@ -1936,6 +1961,7 @@ export class BulkApplyProgressModal extends Modal {
           },
           onProgress: (p) => {
             this.retryCountdown?.clearIfCompleted(p.currentPath);
+            this.retryCountdown?.updatePacing(p.pacingWaitMs, p.pacingTierLabel);
             const doneTotal = totalApplied + p.applied;
             const denom =
               totalExpected > 0
@@ -1943,10 +1969,13 @@ export class BulkApplyProgressModal extends Modal {
                 : p.cap !== null && p.cap > 0
                   ? p.cap
                   : p.totalCandidates;
+            const pacingSuffix = p.pacingWaitMs && p.pacingWaitMs > 0 ? " (pacing)" : "";
             const parallelLabel =
               p.activeConcurrency && p.activeConcurrency > 1
-                ? ` · ${p.activeConcurrency} at a time`
-                : "";
+                ? ` · ${p.activeConcurrency} at a time${pacingSuffix}`
+                : pacingSuffix
+                  ? ` ·${pacingSuffix}`
+                  : "";
             statusEl.setText(
               `Applied ${doneTotal}${denom > 0 ? ` / ${denom}` : ""} · Scanned ${p.scanned} of ${p.totalCandidates}${parallelLabel}`
             );

@@ -193,8 +193,15 @@ export default class DecisionsPlugin extends Plugin {
   }
 
   async loadSettings(): Promise<void> {
-    const saved = (await this.loadData()) as Partial<DecisionsPluginSettings> | null;
-    this.settings = { ...DEFAULT_SETTINGS, ...(saved ?? {}) };
+    const saved = (await this.loadData()) as Record<string, unknown> | null;
+    if (saved) {
+      delete saved.bulkConcurrency;
+      delete saved.bulkParallelThreshold;
+    }
+    this.settings = {
+      ...DEFAULT_SETTINGS,
+      ...((saved as Partial<DecisionsPluginSettings> | null) ?? {}),
+    };
   }
 
   async saveSettings(): Promise<void> {

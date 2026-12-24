@@ -140,4 +140,103 @@ describe("AdaptiveConcurrencyPool", () => {
     expect(worker).not.toHaveBeenCalled();
     expect(results).toEqual([undefined, undefined, undefined]);
   });
+
+  it("paces dispatches when rolling requests-per-minute budget is reached", async () => {
+    let nowMs = 0;
+    const dispatchedAt: number[] = [];
+    const pacingEvents: Array<{ waiting: boolean; waitMs: number } | null> = [];
+
+    const pool = new AdaptiveConcurrencyPool({
+      maxConcurrency: 4,
+      now: () => nowMs,
+      sleep: async (ms) => {
+        await Promise.resolve();
+        nowMs += ms;
+      },
+      rateBudget: {
+        maxRequestsPerMinute: 2,
+        maxTokensPerMinute: 100_000,
+        windowMs: 60_000,
+      },
+      onPacingChange: (info) => pacingEvents.push(info),
+    });
+
+    const results = await pool.run([0, 1, 2], async (item) => {
+      dispatchedAt.push(nowMs);
+      return item;
+    });
+
+    expect(results).toEqual([0, 1, 2]);
+    expect(dispatchedAt[0]).toBe(0);
+    expect(dispatchedAt[1]).toBe(0);
+    expect(dispatchedAt[2]).toBe(60_000);
+    expect(pacingEvents.some((e) => e?.waiting && e.waitMs === 60_000)).toBe(true);
+    expect(pacingEvents[pacingEvents.length - 1]).toBeNull();
+  });
+
+  it("paces dispatches when rolling estimated-tokens-per-minute budget is reached", async () => {
+    let nowMs = 0;
+    const dispatchedAt: number[] = [];
+    const items = [
+      { id: 0, tokens: 600 },
+      { id: 1, tokens: 300 },
+      { id: 2, tokens: 500 },
+    ];
+
+    const pool = new AdaptiveConcurrencyPool({
+      maxConcurrency: 3,
+      now: () => nowMs,
+      sleep: async (ms) => {
+        await Promise.resolve();
+        nowMs += ms;
+      },
+      rateBudget: {
+        maxRequestsPerMinute: 100,
+        maxTokensPerMinute: 1_000,
+        windowMs: 60_000,
+      },
+    });
+
+    const results = await pool.run(
+      items,
+      async (item) => {
+        dispatchedAt.push(nowMs);
+        return item.id;
+      },
+      { estimateTokens: (item) => item.tokens }
+    );
+
+    expect(results).toEqual([0, 1, 2]);
+    expect(dispatchedAt[0]).toBe(0);
+    expect(dispatchedAt[1]).toBe(0);
+    // 600 + 300 + 500 > 1000, so item 2 waits until item 0 expires
+    expect(dispatchedAt[2]).toBe(60_000);
+  });
+
+  it("never deadlocks on a single oversized note larger than maxTokensPerMinute", async () => {
+    let nowMs = 0;
+    const sleepCalls: number[] = [];
+    const pool = new AdaptiveConcurrencyPool({
+      maxConcurrency: 2,
+      now: () => nowMs,
+      sleep: async (ms) => {
+        sleepCalls.push(ms);
+        nowMs += ms;
+      },
+      rateBudget: {
+        maxRequestsPerMinute: 10,
+        maxTokensPerMinute: 100,
+        windowMs: 60_000,
+      },
+    });
+
+    const results = await pool.run(
+      [{ id: 0, tokens: 5000 }, { id: 1, tokens: 10 }],
+      async (item) => item.id,
+      { estimateTokens: (item) => item.tokens }
+    );
+
+    expect(results).toEqual([0, 1]);
+    expect(sleepCalls).toContain(60_000);
+  });
 });
