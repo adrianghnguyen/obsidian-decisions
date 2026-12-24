@@ -53,7 +53,7 @@ import type {
 } from "../core/types";
 import {
   resolveApiKey,
-  resolveBulkConcurrency,
+  resolveBulkExecutionConfig,
   type DecisionsPluginSettings,
 } from "./settings";
 import { createObsidianTransport } from "./transport";
@@ -134,6 +134,8 @@ export interface BulkDryRunProgress {
   cap: number | null;
   currentPath: string;
   activeConcurrency?: number;
+  pacingWaitMs?: number;
+  pacingTierLabel?: string;
 }
 
 export interface BulkDryRunResult {
@@ -276,6 +278,8 @@ export interface BulkApplyRunProgress {
   pendingCount?: number;
   currentPath: string;
   activeConcurrency?: number;
+  pacingWaitMs?: number;
+  pacingTierLabel?: string;
 }
 
 export interface BulkApplyRunSummary {
@@ -1332,7 +1336,18 @@ export class DecisionsRunner {
     const pendingEntries: Array<{
       file: TFile;
       frontmatterSnapshot: Record<string, unknown>;
+      estimatedTokens: number;
     }> = [];
+    const questionCharCache = new Map<string, number>();
+    const getQuestionChars = (id: string, ruleset: RulesetConfig): number => {
+      let cached = questionCharCache.get(id);
+      if (cached === undefined) {
+        const { questions } = buildQuestionsForRuleset(ruleset, { fieldsFilter });
+        cached = JSON.stringify(questions).length;
+        questionCharCache.set(id, cached);
+      }
+      return cached;
+    };
     const rulesetPath = settings.rulesetPath;
 
     // Stage 1: local pre-filter so we know the exact pending count & preserve order
@@ -1442,7 +1457,13 @@ export class DecisionsRunner {
         continue;
       }
 
-      pendingEntries.push({ file, frontmatterSnapshot });
+      const bodyChars = stripFrontmatter(content).length;
+      const questionChars = eligibleMatched.reduce(
+        (sum, [id, ruleset]) => sum + getQuestionChars(id, ruleset),
+        0
+      );
+      const estimatedTokens = Math.max(1, Math.ceil((bodyChars + questionChars) / 4));
+      pendingEntries.push({ file, frontmatterSnapshot, estimatedTokens });
     }
 
     if (result.cancelled || pendingEntries.length === 0) {
@@ -1450,13 +1471,15 @@ export class DecisionsRunner {
     }
 
     // Stage 2: bounded adaptive API evaluation preserving deterministic order
+    const execConfig = resolveBulkExecutionConfig(pendingEntries.length, settings);
     const maxConcurrency =
       options?.concurrency !== undefined && options.concurrency >= 1
         ? Math.floor(options.concurrency)
-        : resolveBulkConcurrency(pendingEntries.length, settings);
+        : execConfig.maxConcurrency;
 
     let evaluatedCount = 0;
     let lastPath = pendingEntries[0].file.path;
+    let currentPacingWaitMs = 0;
 
     const emitStage2Progress = (currentPath: string, activeConcurrency: number) => {
       lastPath = currentPath;
@@ -1467,6 +1490,12 @@ export class DecisionsRunner {
         cap,
         currentPath,
         activeConcurrency,
+        ...(currentPacingWaitMs > 0
+          ? {
+              pacingWaitMs: currentPacingWaitMs,
+              pacingTierLabel: execConfig.pacing?.label,
+            }
+          : {}),
       });
     };
 
@@ -1475,6 +1504,16 @@ export class DecisionsRunner {
       signal: options?.signal,
       now: this.poolOptions?.now,
       sleep: this.poolOptions?.sleep,
+      rateBudget: execConfig.pacing
+        ? {
+            maxRequestsPerMinute: execConfig.pacing.maxRequestsPerMinute,
+            maxTokensPerMinute: execConfig.pacing.maxTokensPerMinute,
+          }
+        : undefined,
+      onPacingChange: (info) => {
+        currentPacingWaitMs = info?.waiting ? info.waitMs : 0;
+        emitStage2Progress(lastPath, pool.activeLimit);
+      },
       onConcurrencyChange: (activeLimit) => {
         emitStage2Progress(lastPath, activeLimit);
       },
@@ -1482,7 +1521,9 @@ export class DecisionsRunner {
 
     emitStage2Progress(pendingEntries[0].file.path, pool.activeLimit);
 
-    const ordered = await pool.run(pendingEntries, async (entry, _index, signal) => {
+    const ordered = await pool.run(
+      pendingEntries,
+      async (entry, _index, signal) => {
       try {
         const evalResult = await this.evaluateFile(entry.file, {
           force: options?.force,
@@ -1586,7 +1627,7 @@ export class DecisionsRunner {
         }
         return undefined;
       }
-    });
+    }, { estimateTokens: (entry) => entry.estimatedTokens });
 
     for (const item of ordered) {
       if (item !== undefined) {
@@ -1766,13 +1807,23 @@ export class DecisionsRunner {
       summary.skippedExcluded;
 
     // Stage 1: local pre-filter so we know the exact pending count & respect cap cleanly
-    const pendingFiles: TFile[] = [];
+    const pendingEntries: Array<{ file: TFile; estimatedTokens: number }> = [];
+    const questionCharCache = new Map<string, number>();
+    const getQuestionChars = (id: string, ruleset: RulesetConfig): number => {
+      let cached = questionCharCache.get(id);
+      if (cached === undefined) {
+        const { questions } = buildQuestionsForRuleset(ruleset, { fieldsFilter });
+        cached = JSON.stringify(questions).length;
+        questionCharCache.set(id, cached);
+      }
+      return cached;
+    };
     for (let i = 0; i < matchedFiles.length; i += 1) {
       if (options?.signal?.aborted) {
         summary.cancelled = true;
         break;
       }
-      if (cap !== null && pendingFiles.length >= cap) {
+      if (cap !== null && pendingEntries.length >= cap) {
         break;
       }
 
@@ -1889,23 +1940,31 @@ export class DecisionsRunner {
         continue;
       }
 
-      pendingFiles.push(file);
+      const bodyChars = stripFrontmatter(content).length;
+      const questionChars = eligibleMatched.reduce(
+        (sum, [id, ruleset]) => sum + getQuestionChars(id, ruleset),
+        0
+      );
+      const estimatedTokens = Math.max(1, Math.ceil((bodyChars + questionChars) / 4));
+      pendingEntries.push({ file, estimatedTokens });
     }
 
-    if (summary.cancelled || pendingFiles.length === 0) {
+    if (summary.cancelled || pendingEntries.length === 0) {
       if (summary.cancelled) {
-        summary.remainingUnprocessed = pendingFiles.length;
+        summary.remainingUnprocessed = pendingEntries.length;
       }
       return summary;
     }
 
     // Stage 2: parallel API evaluation + strictly serialized frontmatter writes
+    const execConfig = resolveBulkExecutionConfig(pendingEntries.length, settings);
     const maxConcurrency =
       options?.concurrency !== undefined && options.concurrency >= 1
         ? Math.floor(options.concurrency)
-        : resolveBulkConcurrency(pendingFiles.length, settings);
+        : execConfig.maxConcurrency;
 
-    let lastPath = pendingFiles[0].path;
+    let lastPath = pendingEntries[0].file.path;
+    let currentPacingWaitMs = 0;
     const emitStage2Progress = (currentPath: string, activeConcurrency: number) => {
       lastPath = currentPath;
       options?.onProgress?.({
@@ -1915,9 +1974,15 @@ export class DecisionsRunner {
         skipped: totalSkipped(),
         errors: summary.errors.length,
         cap,
-        pendingCount: pendingFiles.length,
+        pendingCount: pendingEntries.length,
         currentPath,
         activeConcurrency,
+        ...(currentPacingWaitMs > 0
+          ? {
+              pacingWaitMs: currentPacingWaitMs,
+              pacingTierLabel: execConfig.pacing?.label,
+            }
+          : {}),
       });
     };
 
@@ -1926,16 +1991,29 @@ export class DecisionsRunner {
       signal: options?.signal,
       now: this.poolOptions?.now,
       sleep: this.poolOptions?.sleep,
+      rateBudget: execConfig.pacing
+        ? {
+            maxRequestsPerMinute: execConfig.pacing.maxRequestsPerMinute,
+            maxTokensPerMinute: execConfig.pacing.maxTokensPerMinute,
+          }
+        : undefined,
+      onPacingChange: (info) => {
+        currentPacingWaitMs = info?.waiting ? info.waitMs : 0;
+        emitStage2Progress(lastPath, pool.activeLimit);
+      },
       onConcurrencyChange: (activeLimit) => {
         emitStage2Progress(lastPath, activeLimit);
       },
     });
 
-    emitStage2Progress(pendingFiles[0].path, pool.activeLimit);
+    emitStage2Progress(pendingEntries[0].file.path, pool.activeLimit);
 
     let writeChain: Promise<void> = Promise.resolve();
 
-    await pool.run(pendingFiles, async (file, _index, signal) => {
+    await pool.run(
+      pendingEntries,
+      async (entry, _index, signal) => {
+        const file = entry.file;
       try {
         const evalResult = await this.evaluateFile(file, {
           force: options?.force,
@@ -2034,7 +2112,7 @@ export class DecisionsRunner {
           pool.abortRun();
         }
       }
-    });
+    }, { estimateTokens: (entry) => entry.estimatedTokens });
 
     await writeChain;
 
@@ -2045,7 +2123,7 @@ export class DecisionsRunner {
     if (summary.stoppedReason || summary.cancelled) {
       summary.remainingUnprocessed = Math.max(
         0,
-        pendingFiles.length - summary.applied - summary.skippedUpToDate - summary.errors.length
+        pendingEntries.length - summary.applied - summary.skippedUpToDate - summary.errors.length
       );
     }
 

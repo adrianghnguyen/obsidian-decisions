@@ -2,10 +2,33 @@ import type { App } from "obsidian";
 import { DEFAULT_DECISIONS_MODEL } from "../core/decisions-client";
 import type { TriageMode } from "../core/types";
 
-export type BulkConcurrencySetting = "auto" | "1" | "2" | "4" | "6" | "8";
+export type BulkSpeedPreset = "tier1" | "free" | "custom";
+export type BulkPacingTier = "tier1" | "free" | "off";
 
-export const DEFAULT_AUTO_PARALLEL_WORKERS = 4;
-export const DEFAULT_BULK_PARALLEL_THRESHOLD = 200;
+export const BULK_PARALLEL_THRESHOLD = 10;
+export const CUSTOM_CONCURRENCY_OPTIONS = [1, 2, 4, 8, 16, 24, 32, 48] as const;
+
+export interface BulkPacingBudget {
+  label: string;
+  maxWorkers: number;
+  maxRequestsPerMinute: number;
+  maxTokensPerMinute: number;
+}
+
+export const BULK_PACING_BUDGETS: Record<"tier1" | "free", BulkPacingBudget> = {
+  tier1: {
+    label: "Tier 1",
+    maxWorkers: 24,
+    maxRequestsPerMinute: 3600,
+    maxTokensPerMinute: 2_400_000,
+  },
+  free: {
+    label: "Free",
+    maxWorkers: 4,
+    maxRequestsPerMinute: 160,
+    maxTokensPerMinute: 40_000,
+  },
+};
 
 export interface DecisionsPluginSettings {
   apiKeySecretId: string;
@@ -15,8 +38,9 @@ export interface DecisionsPluginSettings {
   requireBulkApproval: boolean;
   defaultBulkBatchLimit: number;
   defaultTriageMode: TriageMode;
-  bulkConcurrency: BulkConcurrencySetting;
-  bulkParallelThreshold: number;
+  bulkSpeedPreset: BulkSpeedPreset;
+  customBulkConcurrency: number;
+  customBulkPacing: BulkPacingTier;
   debugMode: boolean;
 }
 
@@ -28,31 +52,56 @@ export const DEFAULT_SETTINGS: DecisionsPluginSettings = {
   requireBulkApproval: true,
   defaultBulkBatchLimit: 10,
   defaultTriageMode: "skip_flags",
-  bulkConcurrency: "auto",
-  bulkParallelThreshold: DEFAULT_BULK_PARALLEL_THRESHOLD,
+  bulkSpeedPreset: "tier1",
+  customBulkConcurrency: 24,
+  customBulkPacing: "tier1",
   debugMode: false,
 };
 
-const FIXED_CONCURRENCY_VALUES = new Set(["1", "2", "4", "6", "8"]);
+export interface BulkExecutionConfig {
+  maxConcurrency: number;
+  pacing: {
+    label: string;
+    maxRequestsPerMinute: number;
+    maxTokensPerMinute: number;
+  } | null;
+}
 
-export function resolveBulkConcurrency(
+export function resolveBulkExecutionConfig(
   pendingCount: number,
-  settings: Pick<DecisionsPluginSettings, "bulkConcurrency" | "bulkParallelThreshold">
-): number {
-  const mode = settings.bulkConcurrency;
-  if (mode === "auto") {
-    const threshold = Math.max(
-      1,
-      Number.isFinite(settings.bulkParallelThreshold)
-        ? Math.floor(settings.bulkParallelThreshold)
-        : DEFAULT_BULK_PARALLEL_THRESHOLD
-    );
-    return pendingCount >= threshold ? DEFAULT_AUTO_PARALLEL_WORKERS : 1;
+  settings: Pick<
+    DecisionsPluginSettings,
+    "bulkSpeedPreset" | "customBulkConcurrency" | "customBulkPacing"
+  >
+): BulkExecutionConfig {
+  const preset = settings.bulkSpeedPreset;
+  if (preset === "tier1" || preset === "free") {
+    const budget = BULK_PACING_BUDGETS[preset];
+    return {
+      maxConcurrency: pendingCount >= BULK_PARALLEL_THRESHOLD ? budget.maxWorkers : 1,
+      pacing: {
+        label: budget.label,
+        maxRequestsPerMinute: budget.maxRequestsPerMinute,
+        maxTokensPerMinute: budget.maxTokensPerMinute,
+      },
+    };
   }
-  if (FIXED_CONCURRENCY_VALUES.has(mode)) {
-    return Number.parseInt(mode, 10);
-  }
-  return 1;
+
+  const rawWorkers = Number.isFinite(settings.customBulkConcurrency)
+    ? Math.floor(settings.customBulkConcurrency)
+    : 1;
+  const maxConcurrency = Math.max(1, Math.min(48, rawWorkers));
+  const pacingTier = settings.customBulkPacing;
+  const pacing =
+    pacingTier === "tier1" || pacingTier === "free"
+      ? {
+          label: BULK_PACING_BUDGETS[pacingTier].label,
+          maxRequestsPerMinute: BULK_PACING_BUDGETS[pacingTier].maxRequestsPerMinute,
+          maxTokensPerMinute: BULK_PACING_BUDGETS[pacingTier].maxTokensPerMinute,
+        }
+      : null;
+
+  return { maxConcurrency, pacing };
 }
 
 export const AUTO_RUN_STORAGE_KEY = "obsidian-decisions:autoRunEnabled";

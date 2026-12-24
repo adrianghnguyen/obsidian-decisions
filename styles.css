@@ -3317,6 +3317,10 @@ button.decisions-overview-mix-item.is-dimmed-filter {
   margin-top: 6px;
 }
 
+.decisions-retry-status.is-pacing {
+  color: var(--text-muted);
+}
+
 .decisions-retry-status:empty {
   display: none;
 }

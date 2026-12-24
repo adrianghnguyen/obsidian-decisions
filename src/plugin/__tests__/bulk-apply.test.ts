@@ -6,8 +6,9 @@ import { formatStateStamp, hashBody, hashRuleset } from "../../core/state";
 import type { DecisionsConfig } from "../../core/types";
 import { DecisionsRunner } from "../runner";
 import {
+  BULK_PARALLEL_THRESHOLD,
   createStarterRuleset,
-  resolveBulkConcurrency,
+  resolveBulkExecutionConfig,
   STARTER_RULESET_MARKDOWN,
   STARTER_RULESET_YAML,
   type DecisionsPluginSettings,
@@ -81,8 +82,9 @@ function makeHarness(
     requireBulkApproval: true,
     defaultBulkBatchLimit: 10,
     defaultTriageMode: "skip_flags",
-    bulkConcurrency: "auto",
-    bulkParallelThreshold: 200,
+    bulkSpeedPreset: "tier1",
+    customBulkConcurrency: 24,
+    customBulkPacing: "tier1",
     debugMode: false,
     ...(settingsOverrides ?? {}),
   };
@@ -672,7 +674,7 @@ describe("DecisionsRunner graceful failure & early-stop", () => {
   });
 });
 
-describe("resolveBulkConcurrency & parallel bulk runs", () => {
+describe("resolveBulkExecutionConfig & parallel bulk runs", () => {
   const fastRetry: DecisionsRetryOptions = {
     maxRetries: 2,
     baseDelayMs: 0,
@@ -709,26 +711,91 @@ describe("resolveBulkConcurrency & parallel bulk runs", () => {
     mockTransport.mockReset();
   });
 
-  it("resolves auto threshold and fixed concurrency values accurately", () => {
+  it("resolves Tier 1, Free, and Custom presets with 10-note parallel threshold", () => {
+    expect(BULK_PARALLEL_THRESHOLD).toBe(10);
+
     expect(
-      resolveBulkConcurrency(199, { bulkConcurrency: "auto", bulkParallelThreshold: 200 })
+      resolveBulkExecutionConfig(9, {
+        bulkSpeedPreset: "tier1",
+        customBulkConcurrency: 24,
+        customBulkPacing: "tier1",
+      })
+    ).toEqual({
+      maxConcurrency: 1,
+      pacing: {
+        label: "Tier 1",
+        maxRequestsPerMinute: 3600,
+        maxTokensPerMinute: 2_400_000,
+      },
+    });
+
+    expect(
+      resolveBulkExecutionConfig(10, {
+        bulkSpeedPreset: "tier1",
+        customBulkConcurrency: 24,
+        customBulkPacing: "tier1",
+      })
+    ).toEqual({
+      maxConcurrency: 24,
+      pacing: {
+        label: "Tier 1",
+        maxRequestsPerMinute: 3600,
+        maxTokensPerMinute: 2_400_000,
+      },
+    });
+
+    expect(
+      resolveBulkExecutionConfig(9, {
+        bulkSpeedPreset: "free",
+        customBulkConcurrency: 24,
+        customBulkPacing: "tier1",
+      }).maxConcurrency
     ).toBe(1);
+
     expect(
-      resolveBulkConcurrency(200, { bulkConcurrency: "auto", bulkParallelThreshold: 200 })
-    ).toBe(4);
+      resolveBulkExecutionConfig(10, {
+        bulkSpeedPreset: "free",
+        customBulkConcurrency: 24,
+        customBulkPacing: "tier1",
+      })
+    ).toEqual({
+      maxConcurrency: 4,
+      pacing: {
+        label: "Free",
+        maxRequestsPerMinute: 160,
+        maxTokensPerMinute: 40_000,
+      },
+    });
+
     expect(
-      resolveBulkConcurrency(50, { bulkConcurrency: "auto", bulkParallelThreshold: 50 })
-    ).toBe(4);
+      resolveBulkExecutionConfig(1, {
+        bulkSpeedPreset: "custom",
+        customBulkConcurrency: 48,
+        customBulkPacing: "off",
+      })
+    ).toEqual({
+      maxConcurrency: 48,
+      pacing: null,
+    });
+
     expect(
-      resolveBulkConcurrency(1, { bulkConcurrency: "8", bulkParallelThreshold: 200 })
-    ).toBe(8);
-    expect(
-      resolveBulkConcurrency(500, { bulkConcurrency: "1", bulkParallelThreshold: 200 })
-    ).toBe(1);
+      resolveBulkExecutionConfig(500, {
+        bulkSpeedPreset: "custom",
+        customBulkConcurrency: 1,
+        customBulkPacing: "free",
+      })
+    ).toEqual({
+      maxConcurrency: 1,
+      pacing: {
+        label: "Free",
+        maxRequestsPerMinute: 160,
+        maxTokensPerMinute: 40_000,
+      },
+    });
   });
 
   it("switches from sequential to 4 parallel workers when pending notes reach threshold", async () => {
-    const files = [1, 2, 3, 4, 5].map((n) => makeFile(`Notes/${n}.md`));
+    const nineFiles = Array.from({ length: 9 }, (_, i) => makeFile(`Notes/s${i + 1}.md`));
 
     let activeSeq = 0;
     let maxSeq = 0;
@@ -741,13 +808,14 @@ describe("resolveBulkConcurrency & parallel bulk runs", () => {
     });
 
     const seqHarness = makeHarness(
-      files.map((file) => ({ file })),
+      nineFiles.map((file) => ({ file })),
       fastRetry,
-      { bulkConcurrency: "auto", bulkParallelThreshold: 6 }
+      { bulkSpeedPreset: "free" }
     );
     await seqHarness.runner.runBulkDryRun({ config: baseConfig });
     expect(maxSeq).toBe(1);
 
+    const tenFiles = Array.from({ length: 10 }, (_, i) => makeFile(`Notes/p${i + 1}.md`));
     let activePar = 0;
     let maxPar = 0;
     mockTransport.mockImplementation(async () => {
@@ -759,9 +827,9 @@ describe("resolveBulkConcurrency & parallel bulk runs", () => {
     });
 
     const parHarness = makeHarness(
-      files.map((file) => ({ file })),
+      tenFiles.map((file) => ({ file })),
       fastRetry,
-      { bulkConcurrency: "auto", bulkParallelThreshold: 5 }
+      { bulkSpeedPreset: "free" }
     );
     await parHarness.runner.runBulkDryRun({ config: baseConfig });
     expect(maxPar).toBe(4);
@@ -772,7 +840,7 @@ describe("resolveBulkConcurrency & parallel bulk runs", () => {
     const harness = makeHarness(
       files.map((file, idx) => ({ file, content: `body-${idx + 1}` })),
       fastRetry,
-      { bulkConcurrency: "4" }
+      { bulkSpeedPreset: "custom", customBulkConcurrency: 4, customBulkPacing: "off" }
     );
 
     mockTransport.mockImplementation(async (req: { body: string }) => {
@@ -793,7 +861,7 @@ describe("resolveBulkConcurrency & parallel bulk runs", () => {
     const harness = makeHarness(
       files.map((file) => ({ file })),
       fastRetry,
-      { bulkConcurrency: "4" },
+      { bulkSpeedPreset: "custom", customBulkConcurrency: 4, customBulkPacing: "off" },
       {
         now: () => nowMs,
         sleep: async (ms) => {
@@ -836,7 +904,7 @@ describe("resolveBulkConcurrency & parallel bulk runs", () => {
     const harness = makeHarness(
       files.map((file) => ({ file })),
       fastRetry,
-      { bulkConcurrency: "2" }
+      { bulkSpeedPreset: "custom", customBulkConcurrency: 2, customBulkPacing: "off" }
     );
 
     mockTransport.mockImplementation(async () => ({
@@ -855,7 +923,7 @@ describe("resolveBulkConcurrency & parallel bulk runs", () => {
     const harness = makeHarness(
       files.map((file) => ({ file })),
       fastRetry,
-      { bulkConcurrency: "4" }
+      { bulkSpeedPreset: "custom", customBulkConcurrency: 4, customBulkPacing: "off" }
     );
 
     let activeApi = 0;
@@ -893,7 +961,7 @@ describe("resolveBulkConcurrency & parallel bulk runs", () => {
     const harness = makeHarness(
       files.map((file) => ({ file })),
       fastRetry,
-      { bulkConcurrency: "1" }
+      { bulkSpeedPreset: "custom", customBulkConcurrency: 1, customBulkPacing: "off" }
     );
 
     mockTransport
@@ -936,7 +1004,11 @@ describe("resolveBulkConcurrency & parallel bulk runs", () => {
 
   it("threads per-field and ruleset triage mode overrides through runBulkApply", async () => {
     const file = makeFile("Notes/mixed.md");
-    const harness = makeHarness([{ file }], fastRetry, { bulkConcurrency: "1" });
+    const harness = makeHarness([{ file }], fastRetry, {
+      bulkSpeedPreset: "custom",
+      customBulkConcurrency: 1,
+      customBulkPacing: "off",
+    });
     const mixedConfig: DecisionsConfig = {
       rulesets: {
         demo: {
