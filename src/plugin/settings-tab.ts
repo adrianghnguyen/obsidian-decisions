@@ -13,8 +13,10 @@ import {
   DEFAULT_BULK_PARALLEL_THRESHOLD,
   getDeviceAutoRunEnabled,
   setDeviceAutoRunEnabled,
+  YAML_OPERATOR_REFERENCE_GROUPS,
   YAML_SNIPPET_TEMPLATES,
   type BulkConcurrencySetting,
+  type YamlOperatorExample,
 } from "./settings";
 
 export class DecisionsSettingTab extends PluginSettingTab {
@@ -500,41 +502,98 @@ export class DecisionsSettingTab extends PluginSettingTab {
     summary.createSpan({ text: "Operators & dependency rules" });
     summary.createSpan({
       cls: "decisions-yaml-ref-summary-hint",
-      text: "Reference",
+      text: "Click chip for YAML",
     });
 
     const body = details.createDiv({ cls: "decisions-yaml-ref-body" });
     const grid = body.createEl("dl", { cls: "decisions-yaml-ref-grid" });
 
-    const groups: Array<{ label: string; tokens: string[]; note?: string }> = [
-      { label: "Equality & sets", tokens: ["eq", "not_eq", "in", "not_in"] },
-      {
-        label: "Lists & tags",
-        tokens: ["contains", "contains_any", "not_contains", "not_contains_any"],
-      },
-      { label: "Presence", tokens: ["exists"], note: "(true or false)" },
-      { label: "Numbers", tokens: ["lt", "lte", "gt", "gte"] },
-      {
-        label: "Dates",
-        tokens: ["before", "on_or_before", "after", "on_or_after"],
-      },
-      {
-        label: "Virtual date keys",
-        tokens: ["$date", "$filename_date", "$mtime"],
-        note: '(with date operators: "-30d", "today", ISO dates)',
-      },
-    ];
+    const exampleBox = body.createDiv({ cls: "decisions-yaml-ref-example" });
+    const exampleHeader = exampleBox.createDiv({
+      cls: "decisions-yaml-ref-example-header",
+    });
+    const exampleMeta = exampleHeader.createDiv({
+      cls: "decisions-yaml-ref-example-meta",
+    });
+    const exampleTitle = exampleMeta.createEl("code", {
+      cls: "decisions-yaml-ref-example-title",
+    });
+    const exampleBadge = exampleMeta.createSpan({
+      cls: "decisions-yaml-ref-badge",
+    });
+    const exampleNote = exampleMeta.createSpan({
+      cls: "decisions-yaml-ref-example-note",
+    });
 
-    for (const group of groups) {
+    const allExamples = YAML_OPERATOR_REFERENCE_GROUPS.flatMap((g) => g.items);
+    let activeExample: YamlOperatorExample = allExamples[0];
+    let resetCopyTimer: number | null = null;
+
+    const copyBtn = exampleHeader.createEl("button", {
+      text: "Copy",
+      cls: "decisions-yaml-ref-copy-btn",
+      attr: { type: "button", "aria-label": "Copy YAML example" },
+    });
+    copyBtn.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(activeExample.yaml);
+        new Notice(`Copied ${activeExample.label} YAML example.`);
+        copyBtn.setText("Copied!");
+        if (resetCopyTimer !== null) window.clearTimeout(resetCopyTimer);
+        resetCopyTimer = window.setTimeout(() => {
+          copyBtn.setText("Copy");
+          resetCopyTimer = null;
+        }, 1400);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        new Notice(`Failed to copy YAML example: ${message}`);
+      }
+    });
+
+    const examplePre = exampleBox.createEl("pre", {
+      cls: "decisions-yaml-ref-example-code",
+    });
+    const exampleCode = examplePre.createEl("code");
+
+    const chipBtns = new Map<string, HTMLButtonElement>();
+    const selectExample = (example: YamlOperatorExample): void => {
+      activeExample = example;
+      for (const [id, btn] of chipBtns.entries()) {
+        const isActive = id === example.id;
+        btn.toggleClass("is-active", isActive);
+        btn.setAttr("aria-pressed", String(isActive));
+      }
+      exampleTitle.setText(example.label);
+      exampleBadge.setText(example.badge);
+      exampleNote.setText(example.note);
+      exampleCode.setText(example.yaml);
+      copyBtn.setAttr("aria-label", `Copy ${example.label} YAML example`);
+      if (resetCopyTimer !== null) {
+        window.clearTimeout(resetCopyTimer);
+        resetCopyTimer = null;
+      }
+      copyBtn.setText("Copy");
+    };
+
+    for (const group of YAML_OPERATOR_REFERENCE_GROUPS) {
       grid.createEl("dt", { text: group.label });
       const dd = grid.createEl("dd");
-      for (const token of group.tokens) {
-        dd.createEl("code", { cls: "decisions-yaml-ref-code", text: token });
-      }
-      if (group.note) {
-        dd.createSpan({ cls: "decisions-yaml-ref-note", text: group.note });
+      for (const item of group.items) {
+        const btn = dd.createEl("button", {
+          cls: "decisions-yaml-ref-chip",
+          text: item.label,
+          attr: {
+            type: "button",
+            "aria-pressed": "false",
+            title: `Preview and copy ${item.label} YAML example`,
+          },
+        });
+        btn.addEventListener("click", () => selectExample(item));
+        chipBtns.set(item.id, btn);
       }
     }
+
+    selectExample(allExamples[0]);
 
     const rules = body.createEl("ul", { cls: "decisions-yaml-ref-rules" });
     const addRule = (parts: Array<string | { tag: "code" | "strong"; text: string }>) => {

@@ -466,3 +466,257 @@ publish-ready:
 \`\`\``,
   },
 ];
+
+export interface YamlOperatorExample {
+  id: string;
+  label: string;
+  badge: string;
+  note: string;
+  yaml: string;
+}
+
+export interface YamlOperatorGroup {
+  label: string;
+  items: readonly YamlOperatorExample[];
+}
+
+export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
+  {
+    label: "Equality & sets",
+    items: [
+      {
+        id: "eq",
+        label: "eq",
+        badge: "fails closed",
+        note: "Exact match (booleans, numbers, normalized strings).",
+        yaml: `where:
+  reviewed:
+    eq: false`,
+      },
+      {
+        id: "not_eq",
+        label: "not_eq",
+        badge: "fails closed",
+        note: "Present and not equal to target value.",
+        yaml: `where:
+  stage:
+    not_eq: "archived"`,
+      },
+      {
+        id: "in",
+        label: "in",
+        badge: "fails closed",
+        note: "Matches any value in the list.",
+        yaml: `where:
+  status:
+    in: ["draft", "active"]`,
+      },
+      {
+        id: "not_in",
+        label: "not_in",
+        badge: "fails closed",
+        note: "Present and not equal to any listed value.",
+        yaml: `where:
+  status:
+    not_in: ["done", "dropped"]`,
+      },
+    ],
+  },
+  {
+    label: "Lists & tags",
+    items: [
+      {
+        id: "contains",
+        label: "contains",
+        badge: "fails closed",
+        note: "Tags strip # & ignore case; wikilinks match Target.",
+        yaml: `where:
+  tags:
+    contains: "work"`,
+      },
+      {
+        id: "contains_any",
+        label: "contains_any",
+        badge: "fails closed",
+        note: "Matches when list includes at least one item.",
+        yaml: `where:
+  topics:
+    contains_any: ["[[AI]]", "[[PKM]]"]`,
+      },
+      {
+        id: "not_contains",
+        label: "not_contains",
+        badge: "passes if missing",
+        note: "Passes when list is absent or lacks the item.",
+        yaml: `where:
+  tags:
+    not_contains: "private"`,
+      },
+      {
+        id: "not_contains_any",
+        label: "not_contains_any",
+        badge: "passes if missing",
+        note: "Passes when absent or contains none of the items.",
+        yaml: `where:
+  tags:
+    not_contains_any: ["private", "archive"]`,
+      },
+    ],
+  },
+  {
+    label: "Presence",
+    items: [
+      {
+        id: "exists",
+        label: "exists",
+        badge: "true: closed · false: passes",
+        note: "Checks whether a non-empty value is present.",
+        yaml: `where:
+  summary:
+    exists: false # missing or empty`,
+      },
+    ],
+  },
+  {
+    label: "Numbers",
+    items: [
+      {
+        id: "lt",
+        label: "lt",
+        badge: "fails closed",
+        note: "Strictly less than numeric threshold.",
+        yaml: `where:
+  mood:
+    lt: 3`,
+      },
+      {
+        id: "lte",
+        label: "lte",
+        badge: "fails closed",
+        note: "Less than or equal to numeric threshold.",
+        yaml: `where:
+  mood:
+    lte: 3`,
+      },
+      {
+        id: "gt",
+        label: "gt",
+        badge: "fails closed",
+        note: "Strictly greater than numeric threshold.",
+        yaml: `where:
+  mood:
+    gt: 2`,
+      },
+      {
+        id: "gte",
+        label: "gte",
+        badge: "fails closed",
+        note: "Greater than or equal to numeric threshold.",
+        yaml: `where:
+  mood:
+    gte: 4`,
+      },
+    ],
+  },
+  {
+    label: "Dates",
+    items: [
+      {
+        id: "before",
+        label: "before",
+        badge: "fails closed",
+        note: "ISO date, today, yesterday, or -7d / -30d / -1y.",
+        yaml: `where:
+  file-created:
+    before: "2026-01-01"`,
+      },
+      {
+        id: "on_or_before",
+        label: "on_or_before",
+        badge: "fails closed",
+        note: "Inclusive upper date bound.",
+        yaml: `where:
+  $date:
+    on_or_before: "today"`,
+      },
+      {
+        id: "after",
+        label: "after",
+        badge: "fails closed",
+        note: "Strictly after the given calendar date.",
+        yaml: `where:
+  file-created:
+    after: "2026-01-01"`,
+      },
+      {
+        id: "on_or_after",
+        label: "on_or_after",
+        badge: "fails closed",
+        note: "Inclusive lower date bound (great for rolling windows).",
+        yaml: `where:
+  $date:
+    on_or_after: "-30d"`,
+      },
+    ],
+  },
+  {
+    label: "Virtual date keys",
+    items: [
+      {
+        id: "$date",
+        label: "$date",
+        badge: "fails closed",
+        note: "Filename YYYY-MM-DD -> frontmatter -> file mtime.",
+        yaml: `where:
+  $date:
+    on_or_after: "-30d"
+    on_or_before: "today"`,
+      },
+      {
+        id: "$filename_date",
+        label: "$filename_date",
+        badge: "fails closed",
+        note: "Uses only YYYY-MM-DD extracted from the filename.",
+        yaml: `where:
+  $filename_date:
+    on_or_after: "-7d"`,
+      },
+      {
+        id: "$mtime",
+        label: "$mtime",
+        badge: "fails closed",
+        note: "Uses the file's last-modified timestamp.",
+        yaml: `where:
+  $mtime:
+    on_or_after: "-14d"`,
+      },
+    ],
+  },
+  {
+    label: "Rules & chaining",
+    items: [
+      {
+        id: "exclude_where",
+        label: "exclude_where",
+        badge: "ORed · fails open",
+        note: "Skips note if ANY matches; missing values never exclude.",
+        yaml: `exclude_where:
+  tags:
+    contains: "private"
+  archived:
+    eq: true`,
+      },
+      {
+        id: "inferred-dep",
+        label: "inferred dep",
+        badge: "auto-inferred",
+        note: "No depends_on key — fail-closed where on Stage 1 field.",
+        yaml: `where:
+  # Referencing another ruleset's output field creates a
+  # prerequisite automatically (e.g. from publish-guard)
+  contains_pii:
+    eq: false`,
+      },
+    ],
+  },
+];

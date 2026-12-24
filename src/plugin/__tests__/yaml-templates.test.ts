@@ -6,6 +6,7 @@ import { parseRulesetDocument } from "../../core/ruleset-schema";
 import {
   STARTER_RULESET_MARKDOWN,
   STARTER_RULESET_YAML,
+  YAML_OPERATOR_REFERENCE_GROUPS,
   YAML_SNIPPET_TEMPLATES,
 } from "../settings";
 
@@ -100,5 +101,56 @@ describe("YAML_SNIPPET_TEMPLATES", () => {
     const filters = YAML_SNIPPET_TEMPLATES.find((t) => t.id === "filters");
     expect(filters, 'Missing "filters" template').toBeDefined();
     expect(filters!.yaml).toContain("eq:");
+  });
+
+  it("keeps every operator & dependency chip example schema-valid", () => {
+    const allItems = YAML_OPERATOR_REFERENCE_GROUPS.flatMap((g) => g.items);
+    const ids = new Set(allItems.map((i) => i.id));
+
+    for (const requiredId of [
+      "eq",
+      "not_eq",
+      "in",
+      "not_in",
+      "contains",
+      "contains_any",
+      "not_contains",
+      "not_contains_any",
+      "exists",
+      "lt",
+      "lte",
+      "gt",
+      "gte",
+      "before",
+      "on_or_before",
+      "after",
+      "on_or_after",
+      "$date",
+      "$filename_date",
+      "$mtime",
+      "exclude_where",
+      "inferred-dep",
+    ]) {
+      expect(ids.has(requiredId), `Missing operator example "${requiredId}"`).toBe(true);
+    }
+
+    for (const item of allItems) {
+      const doc = [
+        "```yaml",
+        "test-ruleset:",
+        '  glob: "Notes/*.md"',
+        "  version: 1",
+        indent(item.yaml, 2),
+        "  fields:",
+        "    sample_flag:",
+        "      type: noul",
+        '      instructions: "Sample question."',
+        "```",
+      ].join("\n");
+
+      const res = parseRulesetDocument(doc, "decision-plugin.md");
+      expect(res.errors, `Operator example "${item.id}" failed validation`).toEqual([]);
+      expect(res.config, `Operator example "${item.id}" returned null config`).not.toBeNull();
+    }
   });
 });
