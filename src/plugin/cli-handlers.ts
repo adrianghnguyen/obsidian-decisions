@@ -5,7 +5,19 @@ import {
   summarizeBulkDryRun,
   summarizeFieldEvaluations,
 } from "../core/diff";
-import type { DecisionsConfig, EvaluationPlan, ExistingValueMode, RulesetConfig } from "../core/types";
+import { parseCalendarDateUtc } from "../core/filter";
+import { validateFilterClause } from "../core/ruleset-schema";
+import type {
+  BulkTimeRange,
+  DecisionsConfig,
+  EvaluationPlan,
+  ExistingValueMode,
+  FilterClause,
+  RulesetConfig,
+  TimeRangeDateSource,
+  TimeRangePreset,
+  WhereFilterMode,
+} from "../core/types";
 import type DecisionsPlugin from "../main";
 import {
   buildLiveAgentGuide,
@@ -39,6 +51,23 @@ const DRY_RUN_EXISTING_MODES: readonly ExistingValueMode[] = [
 const APPLY_EXISTING_MODES: readonly ExistingValueMode[] = [
   "respect_rules",
   "overwrite_changed",
+];
+
+const WHERE_FILTER_MODES: readonly WhereFilterMode[] = ["and", "replace", "ignore"];
+
+const TIME_RANGE_PRESETS: readonly TimeRangePreset[] = [
+  "all",
+  "last_7d",
+  "last_30d",
+  "last_90d",
+  "this_year",
+];
+
+const DATE_SOURCES: readonly TimeRangeDateSource[] = [
+  "auto",
+  "filename",
+  "frontmatter",
+  "mtime",
 ];
 
 function parseBoolArg(value: string | boolean | undefined): boolean {
@@ -125,6 +154,194 @@ export function parseLimitArg(
     throw new Error(`Invalid limit "${trimmed}". Expected a non-negative integer (0 for uncapped).`);
   }
   return Number.parseInt(trimmed, 10);
+}
+
+export function parseWhereModeArg(raw: string | boolean | undefined): WhereFilterMode {
+  if (raw === undefined || raw === false) {
+    return "and";
+  }
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new Error(
+      `Invalid where_mode "${String(raw)}". Allowed values: ${WHERE_FILTER_MODES.join(", ")}.`
+    );
+  }
+  const normalized = raw.trim().toLowerCase() as WhereFilterMode;
+  if (!WHERE_FILTER_MODES.includes(normalized)) {
+    throw new Error(
+      `Invalid where_mode "${raw.trim()}". Allowed values: ${WHERE_FILTER_MODES.join(", ")}.`
+    );
+  }
+  return normalized;
+}
+
+export function parseWhereArg(raw: string | boolean | undefined): FilterClause | undefined {
+  if (raw === undefined || raw === false) {
+    return undefined;
+  }
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new Error(
+      'Invalid where parameter. Expected a JSON object, e.g. \'{"file.mtime":{"on_or_after":"-30d"}}\'.'
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(`Invalid where JSON: ${detail}`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(
+      'Invalid where parameter. Expected a JSON object mapping property name to operator object.'
+    );
+  }
+  if (Object.keys(parsed).length === 0) {
+    throw new Error("Invalid where parameter: provide at least one condition (or use where_mode=ignore).");
+  }
+  const errors: string[] = [];
+  const clause = validateFilterClause(parsed, "where", errors);
+  if (errors.length > 0 || !clause) {
+    throw new Error(`Invalid where clause: ${errors.join("; ") || "no valid conditions."}`);
+  }
+  return clause;
+}
+
+export function validateWhereOptions(
+  extraWhere: FilterClause | undefined,
+  whereMode: WhereFilterMode
+): void {
+  if (whereMode === "replace" && !extraWhere) {
+    throw new Error(
+      'where_mode=replace requires a `where` JSON clause (use where_mode=ignore to skip the ruleset where filter entirely).'
+    );
+  }
+  if (whereMode === "ignore" && extraWhere) {
+    throw new Error(
+      "Cannot combine where_mode=ignore with a `where` clause (use where_mode=replace to swap in a new filter)."
+    );
+  }
+}
+
+export function parseDateSourceArg(
+  raw: string | boolean | undefined
+): TimeRangeDateSource | undefined {
+  if (raw === undefined || raw === false) {
+    return undefined;
+  }
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new Error(
+      `Invalid date_source "${String(raw)}". Allowed values: ${DATE_SOURCES.join(", ")}.`
+    );
+  }
+  const normalized = raw.trim().toLowerCase() as TimeRangeDateSource;
+  if (!DATE_SOURCES.includes(normalized)) {
+    throw new Error(
+      `Invalid date_source "${raw.trim()}". Allowed values: ${DATE_SOURCES.join(", ")}.`
+    );
+  }
+  return normalized;
+}
+
+export function parseTimeRangeArg(params: {
+  timeRange: string | boolean | undefined;
+  dateSource: string | boolean | undefined;
+  dateField: string | boolean | undefined;
+}): BulkTimeRange | undefined {
+  const rawRange =
+    typeof params.timeRange === "string"
+      ? params.timeRange.trim()
+      : params.timeRange === true
+        ? ""
+        : undefined;
+  const source = parseDateSourceArg(params.dateSource);
+  const rawField =
+    typeof params.dateField === "string"
+      ? params.dateField.trim()
+      : params.dateField === true
+        ? ""
+        : undefined;
+
+  if (params.timeRange === true) {
+    throw new Error("Invalid time_range: expected a preset or <from>..<to> range.");
+  }
+  if (params.dateField === true || (rawField !== undefined && !rawField)) {
+    throw new Error("Invalid date_field: provide a non-empty property name.");
+  }
+  if (rawField && source !== "frontmatter") {
+    throw new Error("date_field requires date_source=frontmatter.");
+  }
+
+  if (rawRange === undefined || rawRange === "" || rawRange.toLowerCase() === "all") {
+    if (source !== undefined || rawField !== undefined) {
+      throw new Error(
+        "date_source and date_field require a non-'all' time_range (e.g. time_range=last_30d)."
+      );
+    }
+    return rawRange?.toLowerCase() === "all" ? { preset: "all" } : undefined;
+  }
+
+  const lower = rawRange.toLowerCase();
+  if (TIME_RANGE_PRESETS.includes(lower as TimeRangePreset)) {
+    return {
+      preset: lower as TimeRangePreset,
+      ...(source ? { source } : {}),
+      ...(rawField ? { frontmatterField: rawField } : {}),
+    };
+  }
+
+  if (!rawRange.includes("..")) {
+    throw new Error(
+      `Invalid time_range "${rawRange}". Expected one of ${TIME_RANGE_PRESETS.join(", ")}, or <from>..<to> (e.g. -30d..today or 2026-01-01..2026-06-30).`
+    );
+  }
+  const parts = rawRange.split("..");
+  if (parts.length !== 2) {
+    throw new Error(
+      `Invalid time_range "${rawRange}". Expected exactly one ".." separator (<from>..<to>).`
+    );
+  }
+  const from = parts[0].trim() || undefined;
+  const to = parts[1].trim() || undefined;
+  if (!from && !to) {
+    throw new Error(
+      `Invalid time_range "${rawRange}". Provide at least one of <from> or <to>.`
+    );
+  }
+  const fromMs = from ? parseCalendarDateUtc(from) : null;
+  if (from && fromMs === null) {
+    throw new Error(
+      `Invalid time_range start "${from}". Expected YYYY-MM-DD, ISO date, "today", "yesterday", or relative offset like "-30d".`
+    );
+  }
+  const toMs = to ? parseCalendarDateUtc(to) : null;
+  if (to && toMs === null) {
+    throw new Error(
+      `Invalid time_range end "${to}". Expected YYYY-MM-DD, ISO date, "today", "yesterday", or relative offset like "-30d".`
+    );
+  }
+  if (fromMs !== null && toMs !== null && fromMs > toMs) {
+    throw new Error(`Invalid time_range "${rawRange}": start date is after end date.`);
+  }
+
+  return {
+    preset: "custom",
+    ...(from ? { from } : {}),
+    ...(to ? { to } : {}),
+    ...(source ? { source } : {}),
+    ...(rawField ? { frontmatterField: rawField } : {}),
+  };
+}
+
+function formatTimeRangeLabel(timeRange: BulkTimeRange | undefined): string {
+  if (!timeRange) return "";
+  const rangePart =
+    timeRange.preset === "custom"
+      ? `${timeRange.from ?? ""}..${timeRange.to ?? ""}`
+      : timeRange.preset;
+  const srcPart = timeRange.source
+    ? `:${timeRange.source}${timeRange.frontmatterField ? `(${timeRange.frontmatterField})` : ""}`
+    : "";
+  return `, time_range=${rangePart}${srcPart}`;
 }
 
 function formatPlanTextLines(
@@ -299,6 +516,16 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
         description: "Bypass exclude / where / exclude_where eligibility filters",
         required: false,
       },
+      where: {
+        value: '{"file.mtime":{"on_or_after":"-30d"}}',
+        description: "Optional JSON where filter clause (ANDed by default; see where_mode)",
+        required: false,
+      },
+      where_mode: {
+        value: "and|replace|ignore",
+        description: "How to combine runtime `where` with the ruleset's where clause (default: and)",
+        required: false,
+      },
       format: {
         value: "text|json",
         description: "Output format (default: text)",
@@ -315,6 +542,14 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
       const fieldsFilter = parseFieldsArg(args.fields);
       const force = parseBoolArg(args.force);
       const ignoreFilters = parseBoolArg(args["ignore-filters"]);
+      const whereMode = parseWhereModeArg(args.where_mode);
+      const extraWhere = parseWhereArg(args.where);
+      validateWhereOptions(extraWhere, whereMode);
+      if (ignoreFilters && (extraWhere !== undefined || whereMode !== "and")) {
+        throw new Error(
+          "Cannot combine ignore-filters=true with `where` or `where_mode`."
+        );
+      }
       const changedOnly = parseBoolArg(args.changed_only);
       const format =
         typeof args.format === "string" ? args.format.trim().toLowerCase() : "text";
@@ -338,6 +573,8 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
       const result = await plugin.runner.evaluateFile(abstract, {
         force,
         ignoreFilters,
+        extraWhere,
+        whereMode,
         fieldsFilter,
         existingMode,
         config,
@@ -359,6 +596,8 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
             skippedReason: result.skippedReason ?? null,
             existingMode,
             fieldsFilter: fieldsFilter ?? null,
+            whereMode,
+            where: extraWhere ?? null,
             changedOnly,
             matchedRulesets: result.matchedRulesets,
             upToDateRulesets: result.upToDateRulesets,
@@ -372,8 +611,12 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
         );
       }
 
+      const whereSuffix =
+        whereMode !== "and" || extraWhere
+          ? `, where_mode=${whereMode}${extraWhere ? `, where=${JSON.stringify(extraWhere)}` : ""}`
+          : "";
       const lines: string[] = [
-        `Dry run: ${abstract.path} (existing=${existingMode}${fieldsFilter ? `, fields=${fieldsFilter.join(",")}` : ""})`,
+        `Dry run: ${abstract.path} (existing=${existingMode}${fieldsFilter ? `, fields=${fieldsFilter.join(",")}` : ""}${whereSuffix})`,
       ];
       if (result.skippedReason === "no_match") {
         lines.push("No ruleset globs matched this note.");
@@ -447,6 +690,31 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
         description: "Max pending notes on ruleset runs (default: 20; 0 for uncapped)",
         required: false,
       },
+      where: {
+        value: '{"file.mtime":{"on_or_after":"-30d"}}',
+        description: "Optional JSON where filter clause (ANDed by default; see where_mode)",
+        required: false,
+      },
+      where_mode: {
+        value: "and|replace|ignore",
+        description: "How to combine runtime `where` with the ruleset's where clause (default: and)",
+        required: false,
+      },
+      time_range: {
+        value: "all|last_7d|last_30d|last_90d|this_year|<from>..<to>",
+        description: "Bulk ruleset date window (e.g. last_30d or -14d..today; ruleset=... runs only)",
+        required: false,
+      },
+      date_source: {
+        value: "auto|filename|frontmatter|mtime",
+        description: "Date source for time_range (default: auto; ruleset=... runs only)",
+        required: false,
+      },
+      date_field: {
+        value: "property_name",
+        description: "Frontmatter property name when date_source=frontmatter",
+        required: false,
+      },
       confirm: {
         value: "true|false",
         description: "Required to write when existing=overwrite_changed or ruleset=... is passed",
@@ -470,6 +738,19 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
       const force = parseBoolArg(args.force);
       const confirm = parseBoolArg(args.confirm);
       const limit = parseLimitArg(args.limit, 20);
+      const whereMode = parseWhereModeArg(args.where_mode);
+      const extraWhere = parseWhereArg(args.where);
+      validateWhereOptions(extraWhere, whereMode);
+      const timeRange = parseTimeRangeArg({
+        timeRange: args.time_range,
+        dateSource: args.date_source,
+        dateField: args.date_field,
+      });
+      if (notePath && timeRange !== undefined) {
+        throw new Error(
+          "time_range, date_source, and date_field are only supported for bulk ruleset=... runs (use where=... for single-note path=... runs)."
+        );
+      }
       const format =
         typeof args.format === "string" ? args.format.trim().toLowerCase() : "text";
 
@@ -494,6 +775,8 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
         const result = await plugin.runner.evaluateFile(abstract, {
           force,
           respectOptOut: true,
+          extraWhere,
+          whereMode,
           fieldsFilter,
           existingMode,
           config,
@@ -517,6 +800,8 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
                 confirmed: confirm,
                 existingMode,
                 fieldsFilter: fieldsFilter ?? null,
+                whereMode,
+                where: extraWhere ?? null,
                 skippedReason: result.skippedReason ?? null,
                 message: reason,
                 summary,
@@ -554,6 +839,8 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
               confirmed: confirm,
               existingMode,
               fieldsFilter: fieldsFilter ?? null,
+              whereMode,
+              where: extraWhere ?? null,
               summary,
               plans: result.plans,
               diff: diffLines,
@@ -563,8 +850,12 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
           );
         }
 
+        const whereSuffix =
+          whereMode !== "and" || extraWhere
+            ? `, where_mode=${whereMode}${extraWhere ? `, where=${JSON.stringify(extraWhere)}` : ""}`
+            : "";
         const lines = [
-          `Applied: ${abstract.path} (existing=${existingMode}${fieldsFilter ? `, fields=${fieldsFilter.join(",")}` : ""})`,
+          `Applied: ${abstract.path} (existing=${existingMode}${fieldsFilter ? `, fields=${fieldsFilter.join(",")}` : ""}${whereSuffix})`,
           `Summary: ${summary.evaluated} evaluated · ${summary.wouldChange} would change · ${summary.unchanged} unchanged · ${summary.triage} triage · ${summary.apply} apply · ${summary.kept} kept`,
         ];
         if (diffLines.length > 0) {
@@ -591,6 +882,9 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
         rulesetId,
         fieldsFilter,
         existingMode,
+        timeRange,
+        extraWhere,
+        whereMode,
         respectOptOut: true,
         limit,
         force,
@@ -606,6 +900,10 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
         hasWouldChange: item.hasWouldChange,
         diff: buildFrontmatterDiff(item.frontmatterSnapshot, item.plans),
       }));
+      const filterSuffix =
+        (whereMode !== "and" || extraWhere
+          ? `, where_mode=${whereMode}${extraWhere ? `, where=${JSON.stringify(extraWhere)}` : ""}`
+          : "") + formatTimeRangeLabel(timeRange);
 
       if (!confirm) {
         const message =
@@ -620,6 +918,9 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
               confirmed: false,
               existingMode,
               fieldsFilter: fieldsFilter ?? null,
+              whereMode,
+              where: extraWhere ?? null,
+              timeRange: timeRange ?? null,
               limit,
               message,
               stats: bulkStats,
@@ -637,7 +938,7 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
         }
 
         const lines = [
-          `Bulk apply preview: ruleset=${rulesetId} (existing=${existingMode}, limit=${limit === 0 ? "uncapped" : limit})`,
+          `Bulk apply preview: ruleset=${rulesetId} (existing=${existingMode}, limit=${limit === 0 ? "uncapped" : limit}${filterSuffix})`,
           message,
           `Summary: ${bulkStats.totalFiles} evaluated · ${bulkStats.filesToModify} to update · ${bulkStats.totalFieldUpdates} field writes · ${bulkStats.totalTagsToAdd} tags · ${bulkStats.filesWithTriage} triage · ${dryRunResult.errors.length} errors`,
         ];
@@ -667,6 +968,9 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
             confirmed: true,
             existingMode,
             fieldsFilter: fieldsFilter ?? null,
+            whereMode,
+            where: extraWhere ?? null,
+            timeRange: timeRange ?? null,
             limit,
             appliedCount: applySummary.applied,
             skippedStale: applySummary.skippedStale,
@@ -686,7 +990,7 @@ export function registerDecisionsCliHandlers(plugin: DecisionsPlugin): void {
       }
 
       const lines = [
-        `Bulk apply complete: ruleset=${rulesetId} (existing=${existingMode}, limit=${limit === 0 ? "uncapped" : limit})`,
+        `Bulk apply complete: ruleset=${rulesetId} (existing=${existingMode}, limit=${limit === 0 ? "uncapped" : limit}${filterSuffix})`,
         `Applied ${applySummary.applied} note(s), skipped ${applySummary.skippedStale.length} stale, ${applySummary.errors.length} apply error(s), ${dryRunResult.errors.length} evaluation error(s).`,
       ];
       if (dryRunResult.stoppedReason) {

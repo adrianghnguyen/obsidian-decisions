@@ -17,16 +17,16 @@ export const DECISIONS_CLI_COMMANDS = [
   {
     id: "decisions:dry-run",
     usage:
-      'obsidian decisions:dry-run path="<note.md>" [force=true] [fields=a,b] [existing=respect_rules|review_overwrites|overwrite_changed] [changed_only=true] [ignore-filters=true] [format=text|json]',
+      'obsidian decisions:dry-run path="<note.md>" [force=true] [fields=a,b] [existing=respect_rules|review_overwrites|overwrite_changed] [changed_only=true] [ignore-filters=true] [where=\'<json>\'] [where_mode=and|replace|ignore] [format=text|json]',
     description:
       "Evaluate one note without writing and return probabilities, proposed overwrites, summary stats, and unified frontmatter diff.",
   },
   {
     id: "decisions:apply",
     usage:
-      'obsidian decisions:apply path="<note.md>" | ruleset="<id>" [fields=a,b] [force=true] [existing=respect_rules|overwrite_changed] [limit=20] [confirm=true] [format=text|json]',
+      'obsidian decisions:apply path="<note.md>" | ruleset="<id>" [fields=a,b] [force=true] [existing=respect_rules|overwrite_changed] [limit=20] [where=\'<json>\'] [where_mode=and|replace|ignore] [time_range=last_30d|<from>..<to>] [date_source=auto|filename|frontmatter|mtime] [date_field=<prop>] [confirm=true] [format=text|json]',
     description:
-      "Apply evaluations to one note or a capped ruleset batch with confirmation guards (confirm=true required for ruleset runs or existing=overwrite_changed).",
+      "Apply evaluations to one note or a capped ruleset batch with optional runtime filters and confirmation guards (confirm=true required for ruleset runs or existing=overwrite_changed).",
   },
   {
     id: "decisions:install-skill",

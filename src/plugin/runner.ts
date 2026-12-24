@@ -48,8 +48,10 @@ import type {
   DecisionsConfig,
   EvaluationPlan,
   ExistingValueMode,
+  FilterClause,
   RulesetConfig,
   TriageMode,
+  WhereFilterMode,
 } from "../core/types";
 import {
   resolveApiKey,
@@ -467,6 +469,8 @@ export class DecisionsRunner {
     options?: {
       force?: boolean;
       ignoreFilters?: boolean;
+      extraWhere?: FilterClause;
+      whereMode?: WhereFilterMode;
       respectOptOut?: boolean;
       includeRuleChanged?: boolean;
       includeMissingFields?: boolean;
@@ -552,6 +556,8 @@ export class DecisionsRunner {
           globalConfig: config,
           ignoredPath: rulesetPath,
           fileMtime: file.stat.mtime,
+          extraWhere: options?.extraWhere,
+          whereMode: options?.whereMode,
         });
         if (!eligibility.eligible) {
           filteredRulesets.push({
@@ -1229,6 +1235,8 @@ export class DecisionsRunner {
     existingMode?: ExistingValueMode;
     triageMode?: TriageMode;
     timeRange?: BulkTimeRange;
+    extraWhere?: FilterClause;
+    whereMode?: WhereFilterMode;
     respectOptOut?: boolean;
     limit?: number;
     randomize?: boolean;
@@ -1398,6 +1406,8 @@ export class DecisionsRunner {
           globalConfig: config,
           ignoredPath: rulesetPath,
           fileMtime: file.stat.mtime,
+          extraWhere: options?.extraWhere,
+          whereMode: options?.whereMode,
         }).eligible
       );
       if (eligibleMatched.length === 0) {
@@ -1527,6 +1537,8 @@ export class DecisionsRunner {
       try {
         const evalResult = await this.evaluateFile(entry.file, {
           force: options?.force,
+          extraWhere: options?.extraWhere,
+          whereMode: options?.whereMode,
           respectOptOut: options?.respectOptOut,
           includeRuleChanged,
           includeMissingFields,
@@ -1684,6 +1696,8 @@ export class DecisionsRunner {
     existingMode?: ExistingValueMode;
     triageMode?: TriageMode;
     timeRange?: BulkTimeRange;
+    extraWhere?: FilterClause;
+    whereMode?: WhereFilterMode;
     respectOptOut?: boolean;
     includeRuleChanged?: boolean;
     includeMissingFields?: boolean;
@@ -1886,6 +1900,8 @@ export class DecisionsRunner {
           globalConfig: config,
           ignoredPath: rulesetPath,
           fileMtime: file.stat.mtime,
+          extraWhere: options?.extraWhere,
+          whereMode: options?.whereMode,
         }).eligible
       );
       if (eligibleMatched.length === 0) {
@@ -2017,6 +2033,8 @@ export class DecisionsRunner {
       try {
         const evalResult = await this.evaluateFile(file, {
           force: options?.force,
+          extraWhere: options?.extraWhere,
+          whereMode: options?.whereMode,
           respectOptOut: options?.respectOptOut,
           includeRuleChanged,
           includeMissingFields,
@@ -2142,6 +2160,8 @@ export class DecisionsRunner {
     existingMode?: ExistingValueMode;
     triageMode?: TriageMode;
     timeRange?: BulkTimeRange;
+    extraWhere?: FilterClause;
+    whereMode?: WhereFilterMode;
     respectOptOut?: boolean;
     includeRuleChanged?: boolean;
     includeMissingFields?: boolean;
@@ -2188,6 +2208,8 @@ export class DecisionsRunner {
         existingMode: options.existingMode,
         triageMode: options.triageMode,
         timeRange: options.timeRange,
+        extraWhere: options.extraWhere,
+        whereMode: options.whereMode,
         respectOptOut: options.respectOptOut,
         includeRuleChanged: options.includeRuleChanged,
         includeMissingFields: options.includeMissingFields,

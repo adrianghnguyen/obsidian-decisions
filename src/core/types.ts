@@ -97,6 +97,8 @@ export interface FilterOperatorCondition {
 
 export type FilterClause = Record<string, FilterOperatorCondition>;
 
+export type WhereFilterMode = "and" | "replace" | "ignore";
+
 export interface RulesetConfig {
   description?: string;
   glob: string;

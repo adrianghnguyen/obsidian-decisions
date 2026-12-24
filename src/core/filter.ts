@@ -7,6 +7,7 @@ import type {
   FilterScalar,
   RulesetConfig,
   TimeRangeDateSource,
+  WhereFilterMode,
 } from "./types";
 
 export type FilterSkipReason = "excluded_path" | "filtered_out";
@@ -613,8 +614,20 @@ export function evaluateRulesetEligibility(params: {
   ignoredPath?: string;
   fileMtime?: number;
   nowMs?: number;
+  extraWhere?: FilterClause;
+  whereMode?: WhereFilterMode;
 }): FilterResult {
-  const { filePath, frontmatter, ruleset, globalConfig, ignoredPath, fileMtime, nowMs } = params;
+  const {
+    filePath,
+    frontmatter,
+    ruleset,
+    globalConfig,
+    ignoredPath,
+    fileMtime,
+    nowMs,
+    extraWhere,
+    whereMode,
+  } = params;
   const filterContext = {
     filePath,
     frontmatter,
@@ -661,14 +674,24 @@ export function evaluateRulesetEligibility(params: {
     return { eligible: false, reason: "filtered_out", detail: rulesetExcludeHit };
   }
 
-  const globalWhereFail = checkWhereClause(globalConfig?.where, filterContext);
-  if (globalWhereFail) {
-    return { eligible: false, reason: "filtered_out", detail: globalWhereFail };
+  const mode = whereMode ?? "and";
+  if (mode === "and") {
+    const globalWhereFail = checkWhereClause(globalConfig?.where, filterContext);
+    if (globalWhereFail) {
+      return { eligible: false, reason: "filtered_out", detail: globalWhereFail };
+    }
+
+    const rulesetWhereFail = checkWhereClause(ruleset.where, filterContext);
+    if (rulesetWhereFail) {
+      return { eligible: false, reason: "filtered_out", detail: rulesetWhereFail };
+    }
   }
 
-  const rulesetWhereFail = checkWhereClause(ruleset.where, filterContext);
-  if (rulesetWhereFail) {
-    return { eligible: false, reason: "filtered_out", detail: rulesetWhereFail };
+  if (mode === "and" || mode === "replace") {
+    const extraWhereFail = checkWhereClause(extraWhere, filterContext);
+    if (extraWhereFail) {
+      return { eligible: false, reason: "filtered_out", detail: extraWhereFail };
+    }
   }
 
   return { eligible: true };
