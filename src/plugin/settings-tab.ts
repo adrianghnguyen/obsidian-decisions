@@ -613,36 +613,33 @@ export class DecisionsSettingTab extends PluginSettingTab {
     };
 
     addRule([
-      { tag: "strong", text: "Every " },
       { tag: "code", text: "where" },
-      { tag: "strong", text: " check must match" },
-      " — notes missing a property are skipped (except ",
+      { tag: "strong", text: " = must match ALL checks." },
+      " Notes missing that property are skipped (unless you use ",
       { tag: "code", text: "exists: false" },
       ", ",
       { tag: "code", text: "not_contains" },
-      ", and ",
+      ", or ",
       { tag: "code", text: "not_contains_any" },
       ").",
     ]);
     addRule([
-      { tag: "strong", text: "Any " },
       { tag: "code", text: "exclude_where" },
-      { tag: "strong", text: " check skips the note" },
-      " — missing properties are ignored.",
+      { tag: "strong", text: " = skip if ANY check matches." },
+      " Missing properties are ignored.",
     ]);
     addRule([
-      { tag: "strong", text: "Tags, links & chaining" },
-      " — ",
+      { tag: "strong", text: "Tags, links & chaining: " },
       { tag: "code", text: "#" },
-      " and capitalization don't matter in ",
+      " and uppercase don't matter in ",
       { tag: "code", text: "tags" },
-      "; note links like ",
+      "; links like ",
       { tag: "code", text: "[[AI|Artificial Intelligence]]" },
-      " match by note name (",
+      " match ",
       { tag: "code", text: "AI" },
-      "); checking a property from another rule in ",
+      "; checking a property from another rule in ",
       { tag: "code", text: "where" },
-      " automatically runs that rule first when needed.",
+      " automatically runs that rule first.",
     ]);
   }
 }

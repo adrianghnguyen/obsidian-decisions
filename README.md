@@ -107,7 +107,12 @@ my-ruleset:
 
 - **How checks combine:** `exclude` skips any listed folder. Every `where` check must match. Any `exclude_where` check skips the note.
 - **What happens if a property is blank or missing:** In `where`, blank/missing notes are skipped — except with `exists: false`, `not_contains`, and `not_contains_any`. In `exclude_where`, missing properties are ignored.
-- **Automatic date helpers:** Use `$date` (checks filename `YYYY-MM-DD`, then `date` / `file-created` / `created` Properties, then last edited date), `$filename_date`, or `$mtime` (last edited date). Dates can be exact (`"2026-01-01"`) or relative (`"today"`, `"yesterday"`, `"-7d"`, `"-30d"`, `"-2w"`, `"-3m"`, `"-1y"`).
+- **How `$date` works (automatic date shortcut):** `$date` is **not** a Property you add to your notes — it's a built-in shortcut inside `where` / `exclude_where` that finds each note's date by checking three places in order:
+  1. **Filename date first** — looks for `YYYY-MM-DD` in the filename (e.g. `2026-12-24 Standup.md`).
+  2. **Note Properties second** — checks `date`, then `file-created`, then `created` (using the first valid date found).
+  3. **Last edited date last** — falls back to the file's last-modified date.
+  - Comparisons use calendar days only (UTC, time-of-day ignored) and accept exact dates (`"2026-01-01"`), `"today"`, `"yesterday"`, or relative offsets (`"-7d"`, `"-30d"`, `"-2w"`, `"-3m"`, `"-1y"`).
+  - Use `$filename_date` to check *only* the filename date, `$mtime` to *always* use the last-edited date, or a Property name like `file-created:` to check only that Property.
 - **Tags and note links:** For `tags`, `#` and capitalization don't matter. Note links like `[[AI|Artificial Intelligence]]` match by note name (`AI`). True/false checks match `true` or `false` exactly.
 
 ### Running Rules in Order (Chaining)
