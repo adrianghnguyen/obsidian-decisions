@@ -122,6 +122,12 @@ function validateFilterClause(
       continue;
     }
     const fieldPath = `${path}.${field}`;
+    if (field === "$date" || field === "$filename_date" || field === "$mtime") {
+      errors.push(
+        `${fieldPath}: "${field}" was replaced by "file.${field.slice(1)}" (Obsidian Bases syntax).`
+      );
+      continue;
+    }
     if (!isRecord(rawCond) || Object.keys(rawCond).length === 0) {
       errors.push(`${fieldPath} must be a non-empty operator object.`);
       continue;
@@ -665,9 +671,9 @@ function validateDateFields(
       continue;
     }
     const trimmed = item.trim();
-    if (trimmed.startsWith("$")) {
+    if (trimmed.startsWith("file.") || trimmed.startsWith("$")) {
       errors.push(
-        `${path}[${i}] ("${trimmed}") cannot start with "$" — list note Property names instead.`
+        `${path}[${i}] ("${trimmed}") cannot use a built-in "file.*" key — list note Property names instead.`
       );
       continue;
     }

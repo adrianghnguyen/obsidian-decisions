@@ -43,7 +43,7 @@ function collectRequiredWhereFields(
     return;
   }
   for (const [field, condition] of Object.entries(clause)) {
-    if (field.startsWith("$")) {
+    if (field.startsWith("file.")) {
       continue;
     }
     if (isConditionFailClosedWhenMissing(condition)) {

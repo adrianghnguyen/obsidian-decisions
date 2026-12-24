@@ -99,7 +99,7 @@ describe("resolveRulesetDependencies", () => {
           where: {
             reviewed: { exists: false },
             tags: { not_contains: "private" },
-            $date: { after: "2026-01-01" },
+            "file.date": { after: "2026-01-01" },
           },
           fields: {
             out: { type: "noul", instructions: "Out?" },

@@ -394,7 +394,7 @@ exclude:
 
 # Only check notes where ALL of these are true:
 where:
-  $date: # built-in shortcut (filename, property, or edited)
+  file.date: # built-in (filename, property, or edited)
     on_or_after: "-30d"          # in the last 30 days
   reviewed:
     eq: false                    # "reviewed" property is false
@@ -415,15 +415,15 @@ exclude_where:
       'Only check notes from a recent window ("-7d", "-30d", "today") or between two dates.',
     pasteHint: "Paste inside a rule, right under glob: (your folder line).",
     kind: "ruleset_section",
-    yaml: `# $date is a built-in shortcut (not a Property you add):
+    yaml: `# file.date is built in (Obsidian Bases style, not a Property):
 # 1. filename YYYY-MM-DD  2. Properties below  3. last edited
 # Default: date, created, file-created, created_at, date_created
 # Customize at top of rules note: date_fields: [published_on]
 where:
-  $date:
+  file.date:
     on_or_after: "-30d"          # -7d, -30d, -2w, -3m, -1y, or date
     on_or_before: "today"        # today, yesterday, or 2026-12-31
-  # Or check one specific date Property instead of $date:
+  # Or check one specific date Property instead of file.date:
   # file-created:
   #   on_or_after: "2026-01-01"`,
   },
@@ -654,7 +654,7 @@ where:
         note: "Date is on this day or earlier.",
         yaml: `# Only check notes dated today or earlier
 where:
-  $date:
+  file.date:
     on_or_before: "today"`,
       },
       {
@@ -674,7 +674,7 @@ where:
         note: "Date is on this day or later (great for 'last 30 days').",
         yaml: `# Only check notes from the last 30 days
 where:
-  $date:
+  file.date:
     on_or_after: "-30d"`,
       },
     ],
@@ -683,36 +683,36 @@ where:
     label: "Automatic dates",
     items: [
       {
-        id: "$date",
-        label: "$date (auto)",
+        id: "file.date",
+        label: "file.date (auto)",
         badge: "Skipped if blank",
-        note: "Built-in shortcut: 1. filename YYYY-MM-DD, 2. date/created/file-created/created_at/date_created (override via date_fields), 3. last edited.",
+        note: "Obsidian Bases-style built-in: 1. filename YYYY-MM-DD, 2. date/created/file-created/created_at/date_created (override via date_fields), 3. last edited.",
         yaml: `# 1. filename YYYY-MM-DD  2. Properties  3. last edited
 # Default: date, created, file-created, created_at, date_created
 # Override at top of rules note: date_fields: [published_on]
 where:
-  $date:
+  file.date:
     on_or_after: "-30d"   # also: -7d, -2w, -3m, -1y, or date
     on_or_before: "today" # also: yesterday, or 2026-12-31`,
       },
       {
-        id: "$filename_date",
-        label: "$filename_date (filename)",
+        id: "file.filename_date",
+        label: "file.filename_date (filename)",
         badge: "Skipped if blank",
         note: "Only checks YYYY-MM-DD in the filename (ignores Properties & edit time).",
         yaml: `# Only check notes whose filename date is in the last 7 days
 where:
-  $filename_date:
+  file.filename_date:
     on_or_after: "-7d"`,
       },
       {
-        id: "$mtime",
-        label: "$mtime (last edited)",
+        id: "file.mtime",
+        label: "file.mtime (last edited)",
         badge: "Skipped if blank",
         note: "Always uses the file's last-edited date (ignores filename & Properties).",
         yaml: `# Only check notes edited in the last 14 days
 where:
-  $mtime:
+  file.mtime:
     on_or_after: "-14d"`,
       },
     ],

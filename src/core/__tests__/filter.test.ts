@@ -768,8 +768,8 @@ describe("evaluateRulesetEligibility", () => {
       ).toBe(Date.UTC(2026, 7, 15));
     });
 
-    it("supports $date, $mtime, and $filename_date with relative bounds in where clauses", () => {
-      const rulesetAuto = makeRuleset({ where: { $date: { on_or_after: "-7d" } } });
+    it("supports file.date, file.mtime, and file.filename_date with relative bounds in where clauses", () => {
+      const rulesetAuto = makeRuleset({ where: { "file.date": { on_or_after: "-7d" } } });
       expect(
         evaluateRulesetEligibility({
           filePath: "Daily/2026-12-18.md",
@@ -787,7 +787,7 @@ describe("evaluateRulesetEligibility", () => {
         }).eligible
       ).toBe(false);
 
-      const rulesetMtime = makeRuleset({ where: { $mtime: { on_or_after: "-3d" } } });
+      const rulesetMtime = makeRuleset({ where: { "file.mtime": { on_or_after: "-3d" } } });
       expect(
         evaluateRulesetEligibility({
           filePath: "Daily/2020-01-01.md",
@@ -799,7 +799,7 @@ describe("evaluateRulesetEligibility", () => {
       ).toBe(true);
 
       const rulesetFname = makeRuleset({
-        where: { $filename_date: { on_or_after: "2026-12-01" } },
+        where: { "file.filename_date": { on_or_after: "2026-12-01" } },
       });
       expect(
         evaluateRulesetEligibility({
@@ -901,7 +901,7 @@ describe("evaluateRulesetEligibility", () => {
       ).toBe(Date.UTC(2026, 11, 19));
 
       // Threaded through evaluateRulesetEligibility & evaluateRulesetEligibilityDetailed
-      const ruleset = makeRuleset({ where: { $date: { on_or_after: "-7d" } } });
+      const ruleset = makeRuleset({ where: { "file.date": { on_or_after: "-7d" } } });
       expect(
         evaluateRulesetEligibility({
           filePath: "Notes/no-date.md",

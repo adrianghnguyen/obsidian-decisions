@@ -416,7 +416,7 @@ function resolveFilterFieldValue(
     dateFields?: readonly string[];
   }
 ): unknown {
-  if (field === "$date") {
+  if (field === "file.date") {
     const resolved = resolveNoteDateUtc({
       filePath: context.filePath,
       frontmatter: context.frontmatter,
@@ -426,7 +426,7 @@ function resolveFilterFieldValue(
     });
     return resolved !== null ? new Date(resolved) : undefined;
   }
-  if (field === "$mtime") {
+  if (field === "file.mtime") {
     const resolved = resolveNoteDateUtc({
       filePath: context.filePath,
       frontmatter: context.frontmatter,
@@ -435,7 +435,7 @@ function resolveFilterFieldValue(
     });
     return resolved !== null ? new Date(resolved) : undefined;
   }
-  if (field === "$filename_date") {
+  if (field === "file.filename_date") {
     const resolved = extractFilenameDateUtc(context.filePath);
     return resolved !== null ? new Date(resolved) : undefined;
   }

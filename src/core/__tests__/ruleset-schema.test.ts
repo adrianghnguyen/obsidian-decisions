@@ -932,8 +932,8 @@ rulesets:
     expect(empty.config).toBeNull();
     expect(empty.errors.some((e) => e.includes("date_fields must be a non-empty array"))).toBe(true);
 
-    const dollar = parseRulesetYaml(`
-date_fields: ["$date", "created"]
+    const builtinKey = parseRulesetYaml(`
+date_fields: ["file.date", "created"]
 rulesets:
   notes:
     glob: "Notes/*.md"
@@ -943,8 +943,30 @@ rulesets:
         type: noul
         instructions: "Ready?"
 `);
-    expect(dollar.config).toBeNull();
-    expect(dollar.errors.some((e) => e.includes('cannot start with "$"'))).toBe(true);
+    expect(builtinKey.config).toBeNull();
+    expect(builtinKey.errors.some((e) => e.includes('cannot use a built-in "file.*" key'))).toBe(true);
+
+    const legacyWhere = parseRulesetYaml(`
+rulesets:
+  notes:
+    glob: "Notes/*.md"
+    version: 1
+    where:
+      $date:
+        on_or_after: "-30d"
+      $filename_date:
+        on_or_after: "-7d"
+      $mtime:
+        on_or_after: "-14d"
+    fields:
+      ready:
+        type: noul
+        instructions: "Ready?"
+`);
+    expect(legacyWhere.config).toBeNull();
+    expect(legacyWhere.errors.some((e) => e.includes('replaced by "file.date"'))).toBe(true);
+    expect(legacyWhere.errors.some((e) => e.includes('replaced by "file.filename_date"'))).toBe(true);
+    expect(legacyWhere.errors.some((e) => e.includes('replaced by "file.mtime"'))).toBe(true);
 
     const nonString = parseRulesetYaml(`
 date_fields: [123]

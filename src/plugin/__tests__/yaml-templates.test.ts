@@ -125,9 +125,9 @@ describe("YAML_SNIPPET_TEMPLATES", () => {
       "on_or_before",
       "after",
       "on_or_after",
-      "$date",
-      "$filename_date",
-      "$mtime",
+      "file.date",
+      "file.filename_date",
+      "file.mtime",
       "exclude_where",
       "chain-rules",
     ]) {
