@@ -213,7 +213,7 @@ export class BulkRunConfigModal extends Modal {
   private includePrerequisiteTouched = false;
   private selectedField = "";
   private selectedLimit: number;
-  private randomize = false;
+  private randomize = true;
   private includeRuleChanged = true;
   private includeMissingFields = false;
   private force = false;
@@ -772,11 +772,18 @@ export class BulkRunConfigModal extends Modal {
     }
 
     const showRandomize = this.selectedLimit > 0 && !this.skipDryRun;
+    const getTimeRangeDesc = (): string =>
+      this.selectedLimit === 0
+        ? "Only include notes from this time period."
+        : showRandomize && this.randomize
+          ? "Only include notes from this time period. Matching notes are shuffled before picking the sample."
+          : "Only include notes from this time period. When a sample size is set, newest notes are checked first.";
+    let timeRangeSetting: Setting | null = null;
     const sampleDesc =
       this.includePrerequisite && this.skipDryRun
         ? "Maximum notes to check in each step. You can run again later to continue with remaining notes."
         : showRandomize
-          ? "Maximum notes to check in this run. Enable Randomize to shuffle matching notes before picking the sample."
+          ? "Maximum notes to check in this run. Turn off Randomize for predictable order."
           : "Maximum notes to check in this run. You can run again later to continue with the remaining notes.";
     const sampleSetting = new Setting(scopeGroup)
       .setName("Sample size")
@@ -812,18 +819,18 @@ export class BulkRunConfigModal extends Modal {
         )
         .onChange((value) => {
           this.randomize = value;
+          timeRangeSetting?.setDesc(getTimeRangeDesc());
         });
       labelEl.addEventListener("click", () => {
         this.randomize = !this.randomize;
         toggle.setValue(this.randomize);
+        timeRangeSetting?.setDesc(getTimeRangeDesc());
       });
     }
 
-    new Setting(scopeGroup)
+    timeRangeSetting = new Setting(scopeGroup)
       .setName("Time range")
-      .setDesc(
-        "Only include notes from this time period. When a sample size is set, newest notes are checked first."
-      )
+      .setDesc(getTimeRangeDesc())
       .addDropdown((dropdown) => {
         dropdown
           .addOption("all", "All time")
