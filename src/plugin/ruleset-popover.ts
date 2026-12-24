@@ -53,7 +53,7 @@ function shortStateLabel(state: ActiveRulesetState): string {
     case "filtered_out":
       return "filtered out";
     case "opt_out":
-      return "opted out";
+      return "skipped by note";
     default:
       return "no match";
   }
@@ -97,10 +97,10 @@ export function renderRulesetPanel(
   const headerMeta = !state.configExists
     ? "Setup required"
     : state.config
-      ? `${state.statuses.length} ${state.statuses.length === 1 ? "ruleset" : "rulesets"} · ${
+      ? `${state.statuses.length} ${state.statuses.length === 1 ? "rule" : "rules"} · ${
           totalPending > 0 ? `${totalPending} pending` : "all up to date"
         }`
-      : `${state.errors.length} validation ${state.errors.length === 1 ? "error" : "errors"}`;
+      : `${state.errors.length} rule ${state.errors.length === 1 ? "error" : "errors"}`;
   header.createSpan({
     cls: `decisions-popover-meta ${state.configExists && !state.config ? "is-error" : ""}`,
     text: headerMeta,
@@ -128,12 +128,12 @@ export function renderRulesetPanel(
     keyItem.createSpan({ text: "Gemini API key" });
     keyItem.createSpan({
       cls: `decisions-onboarding-status ${state.hasApiKey ? "is-ok" : "is-missing"}`,
-      text: state.hasApiKey ? "Configured" : "Missing (set in Settings → Keychain)",
+      text: state.hasApiKey ? "Configured" : "Missing (Settings → General → Keychain)",
     });
 
     const actionsRow = card.createDiv({ cls: "decisions-onboarding-actions" });
     const initBtn = actionsRow.createEl("button", {
-      text: "Init ruleset",
+      text: "Create starter rules",
       cls: "mod-cta",
     });
     initBtn.addEventListener("click", () => {
@@ -192,7 +192,7 @@ export function renderRulesetPanel(
         let badgeTooltip: string;
         let badgeExtraCls = "";
         if (eligible === 0 && topBlocker) {
-          badgeText = "Needs backfill";
+          badgeText = "Waiting on rule";
           badgeTooltip = `${topBlocker.blockedNoteCount} ${
             topBlocker.blockedNoteCount === 1 ? "note is" : "notes are"
           } waiting on ${topBlocker.rulesetId} (${topBlocker.missingFields.join(", ")})`;
@@ -201,7 +201,7 @@ export function renderRulesetPanel(
           badgeText = "0 notes";
           badgeTooltip =
             status.totalGlobMatched && status.totalGlobMatched > 0
-              ? `0 eligible (${status.totalGlobMatched} matched glob, all excluded by filters)`
+              ? `0 notes ready (${status.totalGlobMatched} in matching folder, all skipped by your filters)`
               : "No matching notes";
         } else if (pending === 0) {
           badgeText = "Up to date";
@@ -220,7 +220,7 @@ export function renderRulesetPanel(
         if (eligible > 0 && topBlocker) {
           const backfillPill = topRow.createSpan({
             cls: "decisions-ruleset-count is-needs-backfill",
-            text: `+${topBlocker.blockedNoteCount} backfill`,
+            text: `+${topBlocker.blockedNoteCount} waiting`,
           });
           backfillPill.setAttr(
             "title",
@@ -260,7 +260,7 @@ export function renderRulesetPanel(
 
       const isPendingCard = (status.pendingCount ?? 0) > 0;
       const bulkBtn = card.createEl("button", {
-        text: isNeedsBackfillCard ? "Backfill…" : "Bulk classify",
+        text: isNeedsBackfillCard ? "Run earlier rule…" : "Bulk classify",
         cls: `decisions-btn-bulk-cta${
           isNeedsBackfillCard
             ? " is-backfill"
@@ -270,7 +270,7 @@ export function renderRulesetPanel(
         }`,
         attr: {
           type: "button",
-          "aria-label": `${isNeedsBackfillCard ? "Backfill" : "Bulk classify"} ${status.rulesetId}`,
+          "aria-label": `${isNeedsBackfillCard ? "Run earlier rule for" : "Bulk classify"} ${status.rulesetId}`,
         },
       });
       bulkBtn.addEventListener("click", () => {
@@ -386,8 +386,8 @@ export function renderRulesetPanel(
         const targetId = filtered.length === 1 ? filtered[0].rulesetId : undefined;
         const forceTitle =
           filtered.length > 1
-            ? `Run a preview ignoring filters across ${filtered.length} matching rulesets on this note`
-            : "Run a preview ignoring where/exclude filters on this note";
+            ? `Preview this note anyway, ignoring filters across ${filtered.length} matching rules`
+            : "Preview this note anyway, ignoring your rule filters";
         const forceBtn = actionsCol.createEl("button", {
           text: "Preview anyway",
           cls: "decisions-btn-ghost",

@@ -47,7 +47,13 @@ const FILENAME_DATE_RE = /(?:^|[^0-9])(\d{4}-\d{2}-\d{2})(?:[^0-9]|$)/;
 const WIKILINK_RE = /^\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]$/;
 const NUMBER_STR_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
-const AUTO_FRONTMATTER_DATE_FIELDS = ["date", "file-created", "created"] as const;
+export const DEFAULT_AUTO_DATE_FIELDS = [
+  "date",
+  "created",
+  "file-created",
+  "created_at",
+  "date_created",
+] as const;
 
 function utcDayFromMs(ms: number): number {
   const d = new Date(ms);
@@ -191,7 +197,8 @@ export function extractFilenameDateUtc(filePath: string): number | null {
 
 function resolveFrontmatterDateUtc(
   frontmatter: Record<string, unknown> | undefined,
-  frontmatterField?: string
+  frontmatterField?: string,
+  dateFields?: readonly string[]
 ): number | null {
   if (!frontmatter) {
     return null;
@@ -200,7 +207,9 @@ function resolveFrontmatterDateUtc(
   if (explicit) {
     return parseCalendarDateUtc(frontmatter[explicit]);
   }
-  for (const key of AUTO_FRONTMATTER_DATE_FIELDS) {
+  const candidates =
+    dateFields && dateFields.length > 0 ? dateFields : DEFAULT_AUTO_DATE_FIELDS;
+  for (const key of candidates) {
     const parsed = parseCalendarDateUtc(frontmatter[key]);
     if (parsed !== null) {
       return parsed;
@@ -212,7 +221,7 @@ function resolveFrontmatterDateUtc(
 /**
  * Resolves a note's UTC calendar-day timestamp from filename, frontmatter,
  * file modified time, or the default `auto` fallback ladder:
- * filename `YYYY-MM-DD` -> frontmatter (`date` / `file-created` / `created`) -> `mtime`.
+ * filename `YYYY-MM-DD` -> frontmatter (`dateFields` or `DEFAULT_AUTO_DATE_FIELDS`) -> `mtime`.
  */
 export function resolveNoteDateUtc(params: {
   filePath: string;
@@ -220,6 +229,7 @@ export function resolveNoteDateUtc(params: {
   fileMtime?: number;
   source?: TimeRangeDateSource;
   frontmatterField?: string;
+  dateFields?: readonly string[];
 }): number | null {
   const source = params.source ?? "auto";
   const mtimeUtc =
@@ -231,7 +241,11 @@ export function resolveNoteDateUtc(params: {
     return extractFilenameDateUtc(params.filePath);
   }
   if (source === "frontmatter") {
-    return resolveFrontmatterDateUtc(params.frontmatter, params.frontmatterField);
+    return resolveFrontmatterDateUtc(
+      params.frontmatter,
+      params.frontmatterField,
+      params.dateFields
+    );
   }
   if (source === "mtime") {
     return mtimeUtc;
@@ -240,7 +254,11 @@ export function resolveNoteDateUtc(params: {
   // auto: filename -> frontmatter -> mtime
   return (
     extractFilenameDateUtc(params.filePath) ??
-    resolveFrontmatterDateUtc(params.frontmatter, params.frontmatterField) ??
+    resolveFrontmatterDateUtc(
+      params.frontmatter,
+      params.frontmatterField,
+      params.dateFields
+    ) ??
     mtimeUtc
   );
 }
@@ -253,6 +271,7 @@ export function matchesBulkTimeRange(params: {
   frontmatter?: Record<string, unknown>;
   fileMtime?: number;
   range?: BulkTimeRange;
+  dateFields?: readonly string[];
   nowMs?: number;
 }): boolean {
   const { range } = params;
@@ -298,6 +317,7 @@ export function matchesBulkTimeRange(params: {
     fileMtime: params.fileMtime,
     source: range.source,
     frontmatterField: range.frontmatterField,
+    dateFields: params.dateFields,
   });
   if (noteUtc === null) {
     return false;
@@ -393,18 +413,20 @@ function resolveFilterFieldValue(
     filePath: string;
     frontmatter: Record<string, unknown> | undefined;
     fileMtime?: number;
+    dateFields?: readonly string[];
   }
 ): unknown {
-  if (field === "$date") {
+  if (field === "file.date") {
     const resolved = resolveNoteDateUtc({
       filePath: context.filePath,
       frontmatter: context.frontmatter,
       fileMtime: context.fileMtime,
       source: "auto",
+      dateFields: context.dateFields,
     });
     return resolved !== null ? new Date(resolved) : undefined;
   }
-  if (field === "$mtime") {
+  if (field === "file.mtime") {
     const resolved = resolveNoteDateUtc({
       filePath: context.filePath,
       frontmatter: context.frontmatter,
@@ -413,7 +435,7 @@ function resolveFilterFieldValue(
     });
     return resolved !== null ? new Date(resolved) : undefined;
   }
-  if (field === "$filename_date") {
+  if (field === "file.filename_date") {
     const resolved = extractFilenameDateUtc(context.filePath);
     return resolved !== null ? new Date(resolved) : undefined;
   }
@@ -517,6 +539,7 @@ function checkWhereClause(
     filePath: string;
     frontmatter: Record<string, unknown> | undefined;
     fileMtime?: number;
+    dateFields?: readonly string[];
     nowMs?: number;
   }
 ): string | null {
@@ -542,6 +565,7 @@ function checkExcludeWhereClause(
     filePath: string;
     frontmatter: Record<string, unknown> | undefined;
     fileMtime?: number;
+    dateFields?: readonly string[];
     nowMs?: number;
   }
 ): string | null {
@@ -585,13 +609,19 @@ export function evaluateRulesetEligibility(params: {
   filePath: string;
   frontmatter: Record<string, unknown> | undefined;
   ruleset: RulesetConfig;
-  globalConfig?: Pick<DecisionsConfig, "exclude" | "where" | "exclude_where">;
+  globalConfig?: Pick<DecisionsConfig, "exclude" | "where" | "exclude_where" | "date_fields">;
   ignoredPath?: string;
   fileMtime?: number;
   nowMs?: number;
 }): FilterResult {
   const { filePath, frontmatter, ruleset, globalConfig, ignoredPath, fileMtime, nowMs } = params;
-  const filterContext = { filePath, frontmatter, fileMtime, nowMs };
+  const filterContext = {
+    filePath,
+    frontmatter,
+    fileMtime,
+    dateFields: globalConfig?.date_fields,
+    nowMs,
+  };
 
   if (ignoredPath && normalizePathSimple(filePath) === normalizePathSimple(ignoredPath)) {
     return {
@@ -724,6 +754,7 @@ function collectExcludeWhereFailures(
     filePath: string;
     frontmatter: Record<string, unknown> | undefined;
     fileMtime?: number;
+    dateFields?: readonly string[];
     nowMs?: number;
   },
   out: FilterFailureDetail[]
@@ -765,6 +796,7 @@ function collectWhereFailures(
     filePath: string;
     frontmatter: Record<string, unknown> | undefined;
     fileMtime?: number;
+    dateFields?: readonly string[];
     nowMs?: number;
   },
   out: FilterFailureDetail[],
@@ -818,13 +850,19 @@ export function evaluateRulesetEligibilityDetailed(params: {
   filePath: string;
   frontmatter: Record<string, unknown> | undefined;
   ruleset: RulesetConfig;
-  globalConfig?: Pick<DecisionsConfig, "exclude" | "where" | "exclude_where">;
+  globalConfig?: Pick<DecisionsConfig, "exclude" | "where" | "exclude_where" | "date_fields">;
   ignoredPath?: string;
   fileMtime?: number;
   nowMs?: number;
 }): DetailedFilterResult {
   const { filePath, frontmatter, ruleset, globalConfig, ignoredPath, fileMtime, nowMs } = params;
-  const filterContext = { filePath, frontmatter, fileMtime, nowMs };
+  const filterContext = {
+    filePath,
+    frontmatter,
+    fileMtime,
+    dateFields: globalConfig?.date_fields,
+    nowMs,
+  };
 
   if (ignoredPath && normalizePathSimple(filePath) === normalizePathSimple(ignoredPath)) {
     const detail = `is configured ruleset file "${ignoredPath}"`;

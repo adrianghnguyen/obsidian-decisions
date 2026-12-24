@@ -62,7 +62,7 @@ function getBadgeInfo(ev: FieldEvaluation): {
       return {
         label: "No answer",
         cls: "decisions-badge decisions-badge-skip",
-        tooltip: "No matching answer returned by the API",
+        tooltip: "No answer returned by the AI",
       };
   }
 }
@@ -286,7 +286,7 @@ export class DecisionsPreviewModal extends Modal {
     contentEl.empty();
 
     const titleRow = contentEl.createDiv({ cls: "decisions-modal-title-row" });
-    titleRow.createEl("h2", { text: "Dry-run preview" });
+    titleRow.createEl("h2", { text: "Classification preview" });
     const infoBtn = titleRow.createEl("button", {
       cls: "decisions-info-btn",
       attr: {
@@ -353,7 +353,7 @@ export class DecisionsPreviewModal extends Modal {
       });
     } else if (this.result.skippedReason === "decisions_skip") {
       contentEl.createEl("p", {
-        text: "This note is marked to be skipped (decisions_skip: true). Click Preview anyway below to check it.",
+        text: "This note has decisions_skip turned on in its Properties. Click Preview anyway below to check it.",
       });
     } else if (this.result.skippedReason === "filtered_out") {
       contentEl.createEl("p", {
@@ -408,23 +408,24 @@ export class DecisionsPreviewModal extends Modal {
       if (typeof tokens === "number") {
         titleGroup.createSpan({
           cls: "decisions-preview-meta",
-          text: `${tokens} tokens`,
+          text: `~${tokens.toLocaleString()} AI tokens`,
+          attr: { title: "Approximate amount of note text sent to Gemini" },
         });
       }
 
       const triageControl = header.createDiv({ cls: "decisions-triage-inline" });
       triageControl.createSpan({
         cls: "decisions-preview-meta",
-        text: "Uncertain fields",
+        text: "When AI isn't confident",
       });
       const triageSelect = triageControl.createEl("select", {
         cls: "dropdown decisions-triage-select",
-        attr: { "aria-label": "How to handle low-confidence fields" },
+        attr: { "aria-label": "What to do when AI isn't confident" },
       });
       const triageOptions: Array<[TriageMode, string]> = [
-        ["skip_flags", "Skip review flags (leave blank)"],
-        ["write_flags", "Flag for review (below threshold)"],
-        ["apply_best_guess", "Apply best guesses (below threshold)"],
+        ["skip_flags", "Leave blank"],
+        ["write_flags", "Flag for review"],
+        ["apply_best_guess", "Apply best guess"],
       ];
       for (const [value, label] of triageOptions) {
         const opt = triageSelect.createEl("option", { value, text: label });
@@ -463,7 +464,7 @@ export class DecisionsPreviewModal extends Modal {
         const labelCol = topRow.createDiv({ cls: "decisions-single-default-label" });
         labelCol.createSpan({
           cls: "decisions-triage-label",
-          text: "Ruleset default",
+          text: "Default confidence cutoff",
         });
         let scopeDesc = `Applies to ${inheritedFields.join(", ")}.`;
         if (customFields.length > 0) {
@@ -910,8 +911,8 @@ export class DecisionsPreviewModal extends Modal {
           cls: "decisions-clean-banner",
           text:
             this.triageMode === "skip_flags"
-              ? "No review flags will be added — uncertain fields stay blank and frontmatter stays clean."
-              : "No review flags will be added — best guesses will be written and frontmatter stays clean.",
+              ? "No review flags will be added — uncertain properties stay blank."
+              : "No review flags will be added — best guesses will be filled in directly.",
         });
       }
     }

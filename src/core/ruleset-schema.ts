@@ -122,6 +122,12 @@ function validateFilterClause(
       continue;
     }
     const fieldPath = `${path}.${field}`;
+    if (field === "$date" || field === "$filename_date" || field === "$mtime") {
+      errors.push(
+        `${fieldPath}: "${field}" was replaced by "file.${field.slice(1)}" (Obsidian Bases syntax).`
+      );
+      continue;
+    }
     if (!isRecord(rawCond) || Object.keys(rawCond).length === 0) {
       errors.push(`${fieldPath} must be a non-empty operator object.`);
       continue;
@@ -491,6 +497,7 @@ function validateParsedDocument(
     }
   }
 
+  const globalDateFields = validateDateFields(raw.date_fields, "date_fields", errors);
   const globalExclude = validateExcludeGlobs(raw.exclude, "exclude", errors);
   const globalWhere = validateFilterClause(raw.where, "where", errors);
   const globalExcludeWhere = validateFilterClause(
@@ -614,6 +621,7 @@ function validateParsedDocument(
   return {
     model,
     triage_mode: globalTriageMode,
+    ...(globalDateFields ? { date_fields: globalDateFields } : {}),
     exclude: globalExclude,
     where: globalWhere,
     exclude_where: globalExcludeWhere,
@@ -641,6 +649,41 @@ export function parseRulesetYaml(yamlText: string): {
 
 const FENCED_BLOCK_RE = /```[ \t]*(yaml|yml|decisions)[ \t]*\r?\n([\s\S]*?)```/gi;
 const FRONTMATTER_RE = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
+
+function validateDateFields(
+  raw: unknown,
+  path: string,
+  errors: string[]
+): string[] | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!Array.isArray(raw) || raw.length === 0) {
+    errors.push(`${path} must be a non-empty array of Property names.`);
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    if (typeof item !== "string" || !item.trim()) {
+      errors.push(`${path}[${i}] must be a non-empty string.`);
+      continue;
+    }
+    const trimmed = item.trim();
+    if (trimmed.startsWith("file.") || trimmed.startsWith("$")) {
+      errors.push(
+        `${path}[${i}] ("${trimmed}") cannot use a built-in "file.*" key — list note Property names instead.`
+      );
+      continue;
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
 
 function mergeRulesets(
   target: Record<string, unknown>,
@@ -680,6 +723,7 @@ export function parseRulesetDocument(
   const errors: string[] = [];
   let model: unknown = undefined;
   let globalTriageMode: unknown = undefined;
+  let globalDateFields: unknown = undefined;
   let globalExclude: unknown = undefined;
   let globalWhere: unknown = undefined;
   let globalExcludeWhere: unknown = undefined;
@@ -689,6 +733,15 @@ export function parseRulesetDocument(
     source: Record<string, unknown>,
     label: string
   ): void {
+    if (source.date_fields !== undefined) {
+      if (globalDateFields !== undefined) {
+        errors.push(
+          `${label} defines duplicate global \`date_fields\`. Define global \`date_fields\` in one place only (frontmatter or a single block).`
+        );
+      } else {
+        globalDateFields = source.date_fields;
+      }
+    }
     if (source.exclude !== undefined) {
       if (globalExclude === undefined) {
         globalExclude = source.exclude;
@@ -795,6 +848,7 @@ export function parseRulesetDocument(
         if (
           key === "model" ||
           key === "triage_mode" ||
+          key === "date_fields" ||
           key === "exclude" ||
           key === "where" ||
           key === "exclude_where"
@@ -819,6 +873,7 @@ export function parseRulesetDocument(
   const assembled: Record<string, unknown> = {
     ...(model !== undefined ? { model } : {}),
     ...(globalTriageMode !== undefined ? { triage_mode: globalTriageMode } : {}),
+    ...(globalDateFields !== undefined ? { date_fields: globalDateFields } : {}),
     ...(globalExclude !== undefined ? { exclude: globalExclude } : {}),
     ...(globalWhere !== undefined ? { where: globalWhere } : {}),
     ...(globalExcludeWhere !== undefined ? { exclude_where: globalExcludeWhere } : {}),

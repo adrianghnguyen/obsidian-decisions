@@ -126,9 +126,9 @@ model: gemini-decision-2
 
 # Decisions Rules
 
-Rulesets defined in this note are read by the **Decisions** plugin. Put each ruleset in a fenced \`\`\`yaml\`\`\` (or \`\`\`decisions\`\`\`) code block so you can document your rubrics and thresholds right alongside the rules.
+Rulesets defined in this note are read by the **Decisions** plugin. Put each rule inside a \`\`\`yaml\`\`\` code block so you can keep notes and explanations right alongside your rules.
 
-This note is automatically excluded from matching any ruleset glob.
+This note is automatically skipped so your rules never run on it.
 
 ## Daily Notes
 
@@ -165,20 +165,20 @@ daily-notes:
         - "4 - Good"
         - "5 - Great"
     has_open_blockers:
-      type: noul
+      type: noul # yes/no (true or false)
       write_mode: update
       instructions: "Does the note mention an unresolved blocker or stuck task?"
 \`\`\`
 
 ## Inbox Triage
 
-Run-once classification and controlled multi-label tagging for incoming captures.
+One-time sorting and automatic tagging from your chosen tag list.
 
 \`\`\`yaml
 inbox-triage:
   glob: "Inbox/*.md"
   version: 1
-  track_body_hash: false
+  track_body_hash: false # check each note once (don't re-run after edits)
   auto_apply_threshold: 0.90
   fields:
     target_area:
@@ -296,52 +296,50 @@ export const YAML_SNIPPET_TEMPLATES: readonly YamlSnippetTemplate[] = [
   {
     id: "ruleset",
     label: "Ruleset",
-    summary: "Complete fenced YAML ruleset block to start a new rule in your ruleset note.",
-    pasteHint: "Paste anywhere in your .md ruleset note.",
+    summary: "Starter rule for a folder. Copy and paste this into your rules note to begin.",
+    pasteHint: "Paste anywhere in your rules note.",
     kind: "document",
     yaml: `\`\`\`yaml
 my-ruleset:
-  description: "Short note shown as a tooltip in the review UI."
-  glob: "Notes/*.md"
-  version: 1
-  auto_apply_threshold: 0.85
-  triage_mode: skip_flags
+  description: "Short note shown in the review panel."
+  glob: "Notes/*.md"             # folder / notes to check
+  version: 1                     # bump to 2 to re-check old notes
+  auto_apply_threshold: 0.85     # AI must be 85% sure
+  triage_mode: skip_flags        # if unsure: leave blank
   fields:
     needs_followup:
-      type: noul
-      description: "Optional tooltip describing this property."
-      write_mode: fill_if_empty
-      instructions: "Does this note contain an open follow-up or next action?"
+      type: noul                 # yes/no (true or false)
+      description: "Optional tooltip for this property."
+      write_mode: fill_if_empty  # keep existing values (or: update)
+      instructions: "Does this note have an open next action?"
 \`\`\``,
   },
   {
     id: "noul",
     label: "Yes / No",
-    summary: "Boolean property (true or false) with optional descriptions for each outcome.",
-    pasteHint: "Paste indented under fields: inside a ruleset.",
+    summary: "Adds a checkbox property (true or false) from a yes/no question.",
+    pasteHint: "Paste under fields: inside any rule.",
     kind: "field",
     yaml: `has_action_item:
-  type: noul
-  description: "Optional tooltip describing this property."
-  write_mode: fill_if_empty
-  threshold: 0.85
-  # triage_mode: skip_flags # optional override: skip_flags | write_flags | apply_best_guess
-  instructions: "Does this note mention a concrete task I still need to do?"
+  type: noul                     # yes/no (true or false)
+  description: "Optional tooltip for this property."
+  write_mode: fill_if_empty      # keep existing values (or: update)
+  threshold: 0.85                # AI must be 85% sure
+  instructions: "Does this note mention a task I need to do?"
   criteria:
-    true_description: "Explicitly states an unfinished task, reminder, or follow-up"
-    false_description: "Pure reference, reflection, or only completed items"`,
+    true_description: "States an unfinished task or follow-up"
+    false_description: "Reference, reflection, or completed items"`,
   },
   {
     id: "choice",
     label: "Choice",
-    summary: "Pick one label from a fixed list of named categories with rubric descriptions.",
-    pasteHint: "Paste indented under fields: inside a ruleset.",
+    summary: "Picks one option from a list of categories you define.",
+    pasteHint: "Paste under fields: inside any rule.",
     kind: "field",
     yaml: `primary_area:
-  type: choice
-  description: "Optional tooltip describing this property."
-  write_mode: fill_if_empty
-  # triage_mode: write_flags # optional override: skip_flags | write_flags | apply_best_guess
+  type: choice                   # pick one option below
+  description: "Optional tooltip for this property."
+  write_mode: fill_if_empty      # keep existing values (or: update)
   instructions: "Which area does this note mainly belong to?"
   criteria:
     Work: "Job tasks, engineering, meetings, or projects"
@@ -352,15 +350,15 @@ my-ruleset:
   {
     id: "score",
     label: "Score",
-    summary: "Assign a numeric score from an ordered rubric (0-based or 1-based).",
-    pasteHint: "Paste indented under fields: inside a ruleset.",
+    summary: "Gives a note a number rating (like 1 to 5) using your own scale.",
+    pasteHint: "Paste under fields: inside any rule.",
     kind: "field",
     yaml: `mood:
-  type: score
-  description: "Optional tooltip describing this property."
-  write_mode: fill_if_empty
-  triage_mode: apply_best_guess # optional override: skip_flags | write_flags | apply_best_guess
-  instructions: "Rate overall mood based on the tone and events in this note."
+  type: score                    # pick a rating on this scale
+  description: "Optional tooltip for this property."
+  write_mode: fill_if_empty      # keep existing values (or: update)
+  # optional: apply_best_guess (fill top pick even if unsure)
+  instructions: "Rate overall mood from the tone of this note."
   criteria:
     - "1 - Very low"
     - "2 - Low"
@@ -371,53 +369,379 @@ my-ruleset:
   {
     id: "tags",
     label: "Auto-tags",
-    summary: "Append matching tags from a controlled list without removing existing tags.",
-    pasteHint: "Paste indented inside a ruleset alongside fields:.",
+    summary: "Adds matching tags from your approved list without removing existing tags.",
+    pasteHint: "Paste inside a rule, at the same level as fields:.",
     kind: "ruleset_section",
     yaml: `tag_rules:
-  description: "Optional tooltip describing these tag candidates."
-  threshold: 0.80
-  write_mode: append_tags
+  description: "Optional tooltip for these tags."
+  threshold: 0.80                # AI must be 80% sure
+  write_mode: append_tags        # adds tags; keeps existing ones
   candidates:
     "#idea": "Proposes a new project, product, or experiment"
-    "#decision": "Records a choice made or options being weighed"
+    "#decision": "Records a choice made or options weighed"
     "#howto": "Step-by-step instructions or troubleshooting"`,
   },
   {
     id: "filters",
     label: "Filters",
-    summary: "Exclude paths or restrict which notes qualify using frontmatter conditions.",
-    pasteHint: "Paste indented inside a ruleset alongside glob:.",
+    summary: "Pick which notes a rule checks by skipping folders or checking note properties.",
+    pasteHint: "Paste inside a rule, right under glob: (your folder line).",
     kind: "ruleset_section",
-    yaml: `exclude:
+    yaml: `# Skip these folders:
+exclude:
   - "Templates/**"
   - "**/Archive/**"
+
+# Only check notes where ALL of these are true:
 where:
-  $date:
-    on_or_after: "-30d"
+  file.date: # built-in (filename, property, or edited)
+    on_or_after: "-30d"          # in the last 30 days
+  reviewed:
+    eq: false                    # "reviewed" property is false
   status:
-    in: ["draft", "active"]
+    in: ["draft", "active"]      # "status" is draft or active
   summary:
-    exists: false
+    exists: false                # "summary" property is blank
+
+# Skip a note if ANY of these are true:
 exclude_where:
   tags:
-    contains: "private"`,
+    contains: "private"          # skip notes tagged #private`,
   },
   {
     id: "time-range",
     label: "Time range",
     summary:
-      'Limit a ruleset to a rolling window ("-7d", "-30d", "today") or fixed calendar dates using $date, $filename_date, $mtime, or a frontmatter property.',
-    pasteHint: "Paste indented inside a ruleset alongside glob:.",
+      'Only check notes from a recent window ("-7d", "-30d", "today") or between two dates.',
+    pasteHint: "Paste inside a rule, right under glob: (your folder line).",
     kind: "ruleset_section",
-    yaml: `where:
-  # Auto-resolves filename YYYY-MM-DD -> date/file-created -> file modified time
-  $date:
-    on_or_after: "-30d"
-    on_or_before: "today"
-  # Or pin a fixed range on a frontmatter property:
+    yaml: `# file.date is built in (Obsidian Bases style, not a Property):
+# 1. filename YYYY-MM-DD  2. Properties below  3. last edited
+# Default: date, created, file-created, created_at, date_created
+# Customize at top of rules note: date_fields: [published_on]
+where:
+  file.date:
+    on_or_after: "-30d"          # -7d, -30d, -2w, -3m, -1y, or date
+    on_or_before: "today"        # today, yesterday, or 2026-12-31
+  # Or check one specific date Property instead of file.date:
   # file-created:
-  #   on_or_after: "2026-01-01"
-  #   on_or_before: "2026-12-31"`,
+  #   on_or_after: "2026-01-01"`,
+  },
+  {
+    id: "chained-rules",
+    label: "Chained",
+    summary:
+      "Make one rule wait for another. Check a property from Step 1 inside Step 2's where filter — Decisions links them automatically.",
+    pasteHint:
+      "Paste anywhere in your rules note. Running Step 2 offers to run Step 1 first.",
+    kind: "document",
+    yaml: `\`\`\`yaml
+# Step 1: fills in the safety properties on each note
+publish-guard:
+  description: "Step 1: checks for private or work details."
+  glob: "Public/**/*.md"
+  version: 1
+  fields:
+    has_private_info:
+      type: noul                 # yes/no (true or false)
+      write_mode: update
+      instructions: "Contains contact, medical, or money info?"
+    has_work_secrets:
+      type: noul                 # yes/no (true or false)
+      write_mode: update
+      instructions: "Contains internal metrics or private plans?"
+
+# Step 2: automatically waits for Step 1's properties
+publish-ready:
+  description: "Step 2: runs after Step 1 clears a note."
+  glob: "Public/**/*.md"
+  version: 1
+  where:
+    has_private_info:
+      eq: false                  # wait for Step 1 to set false
+    has_work_secrets:
+      eq: false                  # wait for Step 1 to set false
+  fields:
+    publish_ready:
+      type: noul                 # yes/no (true or false)
+      write_mode: update
+      instructions: "Ready for outside readers?"
+\`\`\``,
+  },
+];
+
+export interface YamlOperatorExample {
+  id: string;
+  label: string;
+  badge: string;
+  note: string;
+  yaml: string;
+}
+
+export interface YamlOperatorGroup {
+  label: string;
+  items: readonly YamlOperatorExample[];
+}
+
+export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
+  {
+    label: "Match values",
+    items: [
+      {
+        id: "eq",
+        label: "eq (equals)",
+        badge: "Skipped if blank",
+        note: "Property equals this exact value (true/false, number, or text).",
+        yaml: `# Only check notes where "reviewed" is false
+where:
+  reviewed:
+    eq: false`,
+      },
+      {
+        id: "not_eq",
+        label: "not_eq (not equal)",
+        badge: "Skipped if blank",
+        note: "Property is filled in and does not equal this value.",
+        yaml: `# Only check notes where "stage" is NOT "archived"
+where:
+  stage:
+    not_eq: "archived"`,
+      },
+      {
+        id: "in",
+        label: "in (one of)",
+        badge: "Skipped if blank",
+        note: "Property matches any value in this list.",
+        yaml: `# Only check notes whose "status" is draft or active
+where:
+  status:
+    in: ["draft", "active"]`,
+      },
+      {
+        id: "not_in",
+        label: "not_in (none of)",
+        badge: "Skipped if blank",
+        note: "Property is filled in and is not in this list.",
+        yaml: `# Only check notes whose "status" isn't done or dropped
+where:
+  status:
+    not_in: ["done", "dropped"]`,
+      },
+    ],
+  },
+  {
+    label: "Tags & lists",
+    items: [
+      {
+        id: "contains",
+        label: "contains",
+        badge: "Skipped if blank",
+        note: "List includes this item (for tags, # and uppercase don't matter).",
+        yaml: `# Only check notes tagged #work
+where:
+  tags:
+    contains: "work"`,
+      },
+      {
+        id: "contains_any",
+        label: "contains_any",
+        badge: "Skipped if blank",
+        note: "List includes at least one item (links match by note name).",
+        yaml: `# Only check notes linked to AI or PKM
+where:
+  topics:
+    contains_any: ["[[AI]]", "[[PKM]]"]`,
+      },
+      {
+        id: "not_contains",
+        label: "not_contains",
+        badge: "Includes blank notes",
+        note: "List does not include this item (notes without the property pass).",
+        yaml: `# Check notes NOT tagged #private (even if no tags yet)
+where:
+  tags:
+    not_contains: "private"`,
+      },
+      {
+        id: "not_contains_any",
+        label: "not_contains_any",
+        badge: "Includes blank notes",
+        note: "List has none of these items (notes without the property pass).",
+        yaml: `# Check notes without #private or #archive
+where:
+  tags:
+    not_contains_any: ["private", "archive"]`,
+      },
+    ],
+  },
+  {
+    label: "Blank or filled",
+    items: [
+      {
+        id: "exists",
+        label: "exists (blank or filled)",
+        badge: "Checks blank / filled",
+        note: "Use false to find blank properties, or true to require one.",
+        yaml: `# Only check notes where "summary" is still blank
+where:
+  summary:
+    exists: false`,
+      },
+    ],
+  },
+  {
+    label: "Numbers",
+    items: [
+      {
+        id: "lt",
+        label: "lt (<)",
+        badge: "Skipped if blank",
+        note: "Number is less than this value (e.g. under 3).",
+        yaml: `# Only check notes where "mood" is under 3
+where:
+  mood:
+    lt: 3`,
+      },
+      {
+        id: "lte",
+        label: "lte (<=)",
+        badge: "Skipped if blank",
+        note: "Number is this value or lower (e.g. 3 or less).",
+        yaml: `# Only check notes where "mood" is 3 or lower
+where:
+  mood:
+    lte: 3`,
+      },
+      {
+        id: "gt",
+        label: "gt (>)",
+        badge: "Skipped if blank",
+        note: "Number is higher than this value (e.g. above 2).",
+        yaml: `# Only check notes where "mood" is above 2
+where:
+  mood:
+    gt: 2`,
+      },
+      {
+        id: "gte",
+        label: "gte (>=)",
+        badge: "Skipped if blank",
+        note: "Number is this value or higher (e.g. 4 or more).",
+        yaml: `# Only check notes where "mood" is 4 or higher
+where:
+  mood:
+    gte: 4`,
+      },
+    ],
+  },
+  {
+    label: "Dates",
+    items: [
+      {
+        id: "before",
+        label: "before",
+        badge: "Skipped if blank",
+        note: "Date is earlier than this day (ISO date, today, or -7d / -30d).",
+        yaml: `# Only check notes created before 2026-01-01
+where:
+  file-created:
+    before: "2026-01-01"`,
+      },
+      {
+        id: "on_or_before",
+        label: "on_or_before",
+        badge: "Skipped if blank",
+        note: "Date is on this day or earlier.",
+        yaml: `# Only check notes dated today or earlier
+where:
+  file.date:
+    on_or_before: "today"`,
+      },
+      {
+        id: "after",
+        label: "after",
+        badge: "Skipped if blank",
+        note: "Date is later than this day.",
+        yaml: `# Only check notes created after 2026-01-01
+where:
+  file-created:
+    after: "2026-01-01"`,
+      },
+      {
+        id: "on_or_after",
+        label: "on_or_after",
+        badge: "Skipped if blank",
+        note: "Date is on this day or later (great for 'last 30 days').",
+        yaml: `# Only check notes from the last 30 days
+where:
+  file.date:
+    on_or_after: "-30d"`,
+      },
+    ],
+  },
+  {
+    label: "Automatic dates",
+    items: [
+      {
+        id: "file.date",
+        label: "file.date (auto)",
+        badge: "Skipped if blank",
+        note: "Obsidian Bases-style built-in: 1. filename YYYY-MM-DD, 2. date/created/file-created/created_at/date_created (override via date_fields), 3. last edited.",
+        yaml: `# 1. filename YYYY-MM-DD  2. Properties  3. last edited
+# Default: date, created, file-created, created_at, date_created
+# Override at top of rules note: date_fields: [published_on]
+where:
+  file.date:
+    on_or_after: "-30d"   # also: -7d, -2w, -3m, -1y, or date
+    on_or_before: "today" # also: yesterday, or 2026-12-31`,
+      },
+      {
+        id: "file.filename_date",
+        label: "file.filename_date (filename)",
+        badge: "Skipped if blank",
+        note: "Only checks YYYY-MM-DD in the filename (ignores Properties & edit time).",
+        yaml: `# Only check notes whose filename date is in the last 7 days
+where:
+  file.filename_date:
+    on_or_after: "-7d"`,
+      },
+      {
+        id: "file.mtime",
+        label: "file.mtime (last edited)",
+        badge: "Skipped if blank",
+        note: "Always uses the file's last-edited date (ignores filename & Properties).",
+        yaml: `# Only check notes edited in the last 14 days
+where:
+  file.mtime:
+    on_or_after: "-14d"`,
+      },
+    ],
+  },
+  {
+    label: "Skip & chain",
+    items: [
+      {
+        id: "exclude_where",
+        label: "exclude_where (skip if)",
+        badge: "Skips if any match",
+        note: "Skips the note if ANY check matches (blank properties ignored).",
+        yaml: `# Skip notes tagged #private OR marked archived: true
+exclude_where:
+  tags:
+    contains: "private"
+  archived:
+    eq: true`,
+      },
+      {
+        id: "chain-rules",
+        label: "chain rules",
+        badge: "Runs Step 1 first",
+        note: "No extra setup: checking a Step 1 property links rules automatically.",
+        yaml: `# Paste in Step 2 to wait for Step 1's property
+where:
+  has_private_info:
+    eq: false`,
+      },
+    ],
   },
 ];

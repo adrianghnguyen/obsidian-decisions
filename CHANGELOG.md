@@ -2,6 +2,58 @@
 
 ## [Unreleased]
 
+## 0.15.0
+
+Stable release promoting `0.15.0-beta.1` (and `0.14.2-beta.1`–`beta.5`): Obsidian Bases-style `file.date` / `file.filename_date` / `file.mtime` keys (breaking change), broadened default date lookup with optional root `date_fields`, interactive copy-pasteable Filter & chaining guide, full plain-English UI copy pass for first-time Obsidian users, and `AGENTS.md` doc-sync rules.
+
+- **Obsidian Bases `file.*` date keys (breaking change):** Replaces `$date`, `$filename_date`, and `$mtime` with `file.date`, `file.filename_date`, and `file.mtime` (no `$` aliases; legacy keys fail validation with a clear migration error). Skips `file.*` keys in dependency inference and rejects `file.*` / `$*` inside `date_fields`.
+- **Broadened `file.date` defaults & root `date_fields`:** Expands `DEFAULT_AUTO_DATE_FIELDS` to `["date", "created", "file-created", "created_at", "date_created"]`, adds validated root-level `date_fields` YAML support, and removes hardcoded `"file-created"` default from the Bulk modal **Note Property** input.
+- **Rule templates & interactive Filter & chaining guide:** Adds plain-English inline comments across all 8 templates, **Chained** two-stage example (`has_private_info` / `has_work_secrets`), 22 clickable copy-pasteable chips with self-explanatory labels (`eq (equals)`, `lte (<=)`, `file.date (auto)`, `exclude_where (skip if)`, `chain rules`), `Copy block` button, and WAI-ARIA Tabs navigation.
+- **Full novice-friendly UI copy & docs sync:** Standardizes on **Preview**, **Properties**, **Create starter rules**, **Waiting on rule / Run earlier rule…**, **Bulk run speed**, and **When AI isn't confident** across Settings, popover, modals, commands, notices, `README.md`, example rulesets, and `SKILL.md`. Adds user-facing doc-sync constraint to `AGENTS.md`.
+
+## 0.15.0-beta.1
+
+**Breaking change:** Replaces `$date`, `$filename_date`, and `$mtime` with Obsidian Bases-style `file.date`, `file.filename_date`, and `file.mtime` (no `$` alias support), and enforces keeping user-facing docs and in-plugin UI help in sync in `AGENTS.md`.
+
+- **Obsidian Bases `file.*` date keys (`src/core/filter.ts`, `src/core/dependencies.ts`, `src/core/ruleset-schema.ts`):** Switched built-in date filter keys to `file.date`, `file.filename_date`, and `file.mtime`. Legacy `$date` / `$filename_date` / `$mtime` keys now fail validation with a clear migration error suggesting `file.*`. Updated `dependencies.ts` to skip `file.*` built-in keys and `validateDateFields` to reject `file.*` (and `$*`) entries in `date_fields`.
+- **`AGENTS.md`, templates, docs & tests (`AGENTS.md`, `src/plugin/settings.ts`, `README.md`, `skills/obsidian-decisions/SKILL.md`, `src/core/__tests__/filter.test.ts`, `src/core/__tests__/dependencies.test.ts`, `src/core/__tests__/ruleset-schema.test.ts`, `src/plugin/__tests__/yaml-templates.test.ts`):** Added the rule requiring user-facing docs and plain-English in-plugin UI copy updates whenever external behavior or schema changes, updated all templates/chips/docs/skill to `file.*`, and added tests verifying legacy `$*` rejection.
+
+## 0.14.2-beta.5
+
+Broadens `$date`'s default Property fallback list and adds optional root-level `date_fields` customization in the rules note (no new Settings UI clutter).
+
+- **Broadened `$date` defaults & root `date_fields` (`src/core/types.ts`, `src/core/ruleset-schema.ts`, `src/core/filter.ts`, `src/plugin/runner.ts`, `src/plugin/bulk-modals.ts`):** Expanded `DEFAULT_AUTO_DATE_FIELDS` to `["date", "created", "file-created", "created_at", "date_created"]`, added validated root-level `date_fields` array support (frontmatter or single YAML block, no `$`-prefixed entries, deduplicated), threaded `config.date_fields` through `evaluateRulesetEligibility`, `evaluateRulesetEligibilityDetailed`, `matchesBulkTimeRange`, and `resolveNoteDateUtc`, and changed the Bulk modal **Note Property** input from hardcoded `"file-created"` to empty with a dynamic placeholder/hint.
+- **Docs & tests (`src/plugin/settings.ts`, `README.md`, `skills/obsidian-decisions/SKILL.md`, `src/core/__tests__/filter.test.ts`, `src/core/__tests__/ruleset-schema.test.ts`):** Updated `Time range` template, `$date (auto)` chip, README, and Agent Skill with `date_fields` examples and added full unit test coverage.
+
+## 0.14.2-beta.4
+
+Makes rule templates and filter chips self-explanatory at a glance and clearly explains how the `$date` shortcut resolves dates.
+
+- **Plain-English chip labels (`src/plugin/settings.ts`):** Added inline hints directly on cryptic chips (`eq (equals)`, `not_eq (not equal)`, `in (one of)`, `not_in (none of)`, `exists (blank or filled)`, `lt (<)`, `lte (<=)`, `gt (>)`, `gte (>=)`, `$date (auto)`, `$filename_date (filename)`, `$mtime (last edited)`, `exclude_where (skip if)`) and opened every chip's copyable YAML block with a plain-English `#` comment.
+- **Annotated rule templates & `$date` explanation (`src/plugin/settings.ts`, `src/plugin/settings-tab.ts`, `README.md`):** Added line-by-line plain-English comments across `Ruleset`, `Yes / No`, `Choice`, `Score`, `Auto-tags`, `Filters`, `Time range`, and `Chained` (replacing `contains_pii` / `work_confidential` with `has_private_info` / `has_work_secrets`), removed noisy `triage_mode` override clutter from field templates, clearly documented that `$date` is a built-in shortcut (1. filename `YYYY-MM-DD`, 2. `date` / `file-created` / `created` Properties, 3. last edited date), and simplified the 3 bottom guide tips.
+
+## 0.14.2-beta.3
+
+Rewrites user-facing UI text and documentation in plain English for first-time Obsidian users without changing any YAML schema keys, CLI commands, or command IDs.
+
+- **Consistent novice-friendly vocabulary across all screens (`src/plugin/settings.ts`, `src/plugin/settings-tab.ts`, `src/plugin/ruleset-popover.ts`, `src/plugin/bulk-modals.ts`, `src/plugin/preview-modal.ts`, `src/plugin/file-suggest.ts`, `src/main.ts`, `styles.css`):** Standardized on **Preview** (replacing *dry run*), **Properties / property** (replacing *frontmatter / fields*), **Create starter rules** (replacing *Init / Initialize / Create example*), **Waiting on rule / Run earlier rule… / step / skipped by filters** (replacing *Backfill / Prerequisite / Stage / Glob / disqualified*), and **When AI isn't confident** (`Leave blank`, `Flag for review`, `Apply best guess`).
+- **Settings, guide & starter note:** Renamed **Bulk concurrency** → **Bulk run speed** (`1 at a time (slowest, safest)` / `Auto (faster for 200+ notes)`), removed literal backticks from setting descriptions, labeled **AI assistants & command line (optional)**, renamed **Operators & dependency rules** → **Filter & chaining guide** (`chain rules` chip, `Copy block` with steady width, `aria-live="polite"` meta, 3 short plain-English tips), and added explanatory comments to `STARTER_RULESET_MARKDOWN`.
+- **Docs & examples (`README.md`, `Decisions Rules.example.md`, `decisions.example.yaml`, `src/plugin/__tests__/yaml-templates.test.ts`):** Synced Quickstart, Commands, **Choosing Which Notes a Rule Checks**, and **Running Rules in Order (Chaining)** to the new plain-English labels.
+
+## 0.14.2-beta.2
+
+Adds interactive, copy-pasteable YAML example chips inside the Settings **Operators & dependency rules** disclosure without crowding the Settings tab.
+
+- **Interactive chip-to-example preview (`src/plugin/settings.ts`, `src/plugin/settings-tab.ts`, `styles.css`):** Exported `YAML_OPERATOR_REFERENCE_GROUPS` covering all 17 filter operators, 3 virtual date keys (`$date`, `$filename_date`, `$mtime`), `exclude_where`, and `inferred dep` (22 chips total). Clicking any chip swaps a single compact preview box showing its semantic badge (`fails closed`, `passes if missing`, `ORed · fails open`, `auto-inferred`), 1-line note, selectable YAML block (`user-select: text`), and one-click `Copy` button (`Copied!` + `Notice`). Pre-selects `eq` on open so interactivity is immediately clear.
+- **Schema tests (`src/plugin/__tests__/yaml-templates.test.ts`):** Validates every operator and dependency chip snippet against `parseRulesetDocument`.
+
+## 0.14.2-beta.1
+
+Documents `where` / `eq` eligibility filters and automatically inferred rule dependencies across Settings, README, example rulesets, and the bundled Agent Skill.
+
+- **In-plugin Settings YAML templates (`src/plugin/settings.ts`, `src/plugin/settings-tab.ts`, `styles.css`):** Added `eq` and missing-property comments to the **Filters** tab, added a **Chained** two-stage ruleset template (`publish-guard` → `publish-ready`, no `depends_on` key), added a collapsible **Operators & dependency rules** reference disclosure (with grouped operator pills, missing-field/normalization semantics, and dependency rules), tightened tabs onto one row, added `max-height: 360px` on `.decisions-yaml-code` with zero horizontal clipping on **Chained**, and completed WAI-ARIA Tabs semantics (roving `tabindex`, Arrow/Home/End keys, `tabpanel`/`aria-labelledby`, `:focus-visible`).
+- **Docs, examples, skill & tests (`README.md`, `Decisions Rules.example.md`, `decisions.example.yaml`, `skills/obsidian-decisions/SKILL.md`, `src/plugin/__tests__/yaml-templates.test.ts`):** Added dedicated **Filtering Notes** and **Chaining Rulesets (Inferred Dependencies)** sections with operator tables, virtual date keys, normalization rules, and a `publish-ready` chained example verified by unit tests.
+
 ## 0.14.0
 
 Stable release promoting `0.14.0-beta.1`: bulk-first Style C status-bar popover, Step 1 dynamic swimlane label widths, Step 3 right-column-scoped filters with stretched note content, stronger dot-clicked active-row highlight, and UX Functional Reviewer fixes.

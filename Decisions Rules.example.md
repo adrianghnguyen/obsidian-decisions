@@ -124,3 +124,26 @@ publish-guard:
       write_mode: update
       instructions: "Relies on unexplained private wikilinks or TODOs that would confuse outside readers?"
 ```
+
+## Publish Ready (Chained Example)
+
+No extra keyword needed — checking `publish-guard`'s properties inside `publish-ready`'s `where` filter automatically links both rules (`publish-guard → publish-ready`) so Step 1 runs first when needed.
+
+```yaml
+publish-ready:
+  description: "Step 2: runs after publish-guard clears a note."
+  glob: "Public/**/*.md"
+  version: 1
+  where:
+    contains_pii:
+      eq: false
+    work_confidential:
+      eq: false
+    contains_secrets:
+      eq: false
+  fields:
+    publish_ready:
+      type: noul
+      write_mode: update
+      instructions: "Is this note polished, complete, and ready for outside readers?"
+```

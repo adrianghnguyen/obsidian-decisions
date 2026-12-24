@@ -21,7 +21,7 @@ CI (`.github/workflows/ci.yml`) runs `typecheck` → `test` → `build` on Node 
   - `types.ts` — Ruleset schema, Decisions API wire types, transport interface, evaluation result types.
   - `ruleset-schema.ts` — Markdown (`parseRulesetDocument`) and raw YAML (`parseRulesetYaml`) parser and validator (`yaml` package).
   - `glob.ts` — Pure glob matcher (`*`, `**`, `?`, `{a,b}`).
-  - `filter.ts` — Eligibility filter evaluation (`exclude`, `where`, `exclude_where`, operators, virtual `$date` / `$filename_date` / `$mtime` date windows).
+  - `filter.ts` — Eligibility filter evaluation (`exclude`, `where`, `exclude_where`, operators, built-in Obsidian Bases-style `file.date` / `file.filename_date` / `file.mtime` date windows and optional root `date_fields`).
   - `dependencies.ts` — Ruleset dependency graph, prerequisite backfill diagnostics, and topological stage ordering.
   - `concurrency.ts` — Adaptive bulk concurrency pool with HTTP 429 step-down.
   - `state.ts` — Frontmatter stripping, Web Crypto SHA-256 8-char body/rule hashing, flat `decisions_state` list helpers, `decisions_skip`.
@@ -49,6 +49,7 @@ CI (`.github/workflows/ci.yml`) runs `typecheck` → `test` → `build` on Node 
 - **Target ES2022:** Keep `tsconfig.json` `compilerOptions.target` and `esbuild.config.mjs` `target` at `ES2022` (Obsidian 1.15+ rejects ES5 subclassing of native `Plugin`).
 - **Mobile compatibility:** `isDesktopOnly: false`. Do not import `node:crypto`, `node:fs`, or `electron` inside `src/`. Use Web Crypto (`globalThis.crypto.subtle`) and Obsidian APIs (`requestUrl`, `app.vault`, `app.fileManager`, `app.secretStorage`).
 - **Secrets:** Never store API keys in synced `data.json`. Always use `app.secretStorage`.
+- **Keep user-facing docs & in-plugin UI copy in sync:** Whenever any external behavior or schema changes (keys, filters, defaults, commands, UI states, or workflows), update `README.md`, `Decisions Rules.example.md`, `decisions.example.yaml`, `STARTER_RULESET_*`, `YAML_SNIPPET_TEMPLATES`, `YAML_OPERATOR_REFERENCE_GROUPS`, and Settings/modal/popover wording in the same change — written in plain, novice-friendly Obsidian wording (alongside keeping `skills/obsidian-decisions/SKILL.md` in sync).
 - **Keep the bundled Agent Skill in sync:** Whenever making large or user-visible changes to the plugin (schema fields, evaluation/threshold behavior, triage modes, CLI commands, or recommended workflows), update `skills/obsidian-decisions/SKILL.md` in the same change so the skill that ships with the plugin stays accurate.
 - **Deploy (sandbox first):** Copy `main.js`, `manifest.json`, and `styles.css` to your sandbox vault's `.obsidian/plugins/obsidian-decisions/` directory (e.g., `plugin-sandbox-Obsidian` or `seek-smoke-50`) and reload via `obsidian vault=<name> plugin:reload id=obsidian-decisions`. Promote to `adrian-personal` only when explicitly requested.
 - **Sandbox UI test fixtures (`plugin-sandbox-Obsidian`):** Persisting targeted test rulesets and fixture notes in the sandbox vault for live UI/state testing is encouraged. Keep existing UI test fixtures intact and add new ones as needed to cover additional cases rather than deleting them after each pass.

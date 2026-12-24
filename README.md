@@ -12,8 +12,8 @@ Zero output tokens, calibrated probabilities, controlled tags, confidence-gated 
 1. Install the plugin build artifacts (`main.js`, `manifest.json`, `styles.css`) into `<vault>/.obsidian/plugins/obsidian-decisions/`.
 2. Enable **Decisions** in Obsidian → Settings → Community plugins.
 3. Add your Google AI Studio API key in **Settings → General → Keychain** (default secret ID: `gemini-api-key`), then select it in **Settings → Decisions**.
-4. In **Settings → Decisions**, pick an existing note or `.yaml` file using the inline file suggester or **Browse** modal, or click **Create example** to create a starter `decision-plugin.md` note (based on [`Decisions Rules.example.md`](./Decisions%20Rules.example.md)). Raw `.yaml` files are also supported (see [`decisions.example.yaml`](./decisions.example.yaml)).
-5. Open a note matching one of your ruleset globs and run **Decisions: Classify active note** (or click the status bar item).
+4. In **Settings → Decisions**, pick an existing note or `.yaml` file using the inline file suggester or **Browse** modal, or click **Create starter rules** to create a starter `decision-plugin.md` note (based on [`Decisions Rules.example.md`](./Decisions%20Rules.example.md)). Raw `.yaml` files are also supported (see [`decisions.example.yaml`](./decisions.example.yaml)).
+5. Open a note matching one of your rules and run **Decisions: Classify current note (preview)** (or click the status bar item).
 
 ## Ruleset Format (Markdown or YAML)
 
@@ -68,8 +68,106 @@ Raw `.yaml` / `.yml` files with a top-level `rulesets:` mapping continue to work
 
 ### Optional YAML Features
 - **`description:`** — Optional free-text tooltip shown on rulesets, fields, and `tag_rules` in the review UI (excluded from rule-hash invalidation).
-- **`triage_mode:`** — Fallback action below threshold (`skip_flags` | `write_flags` | `apply_best_guess`), configurable globally, per-ruleset, or per-field (`field → ruleset → root → plugin setting`). Also editable per field in Step 1 of the bulk **Dry-run preview**.
-- **`exclude` / `where` / `exclude_where`** — Filter matching notes by frontmatter conditions or date windows (`$date`, `$filename_date`, `$mtime` with relative offsets like `"-30d"` or `"today"`).
+- **`triage_mode:`** — What to do when the AI isn't sure enough (`skip_flags` | `write_flags` | `apply_best_guess`), configurable globally, per-rule, or per-property (`property → rule → root → plugin setting`). Also editable in Step 1 of the bulk **Classification preview**.
+- **`exclude` / `where` / `exclude_where`** — Filter matching notes by path globs, frontmatter conditions, or date windows (see below).
+
+### Choosing Which Notes a Rule Checks (`exclude`, `where`, `exclude_where`)
+
+You can control which notes a rule runs on — either at the top of your rules note (for every rule) or inside a single rule:
+
+```yaml
+my-ruleset:
+  glob: "Notes/**/*.md"
+  version: 1
+  exclude:
+    - "Notes/Templates/**"
+  where:
+    # Every condition under where must match:
+    file.date:
+      on_or_after: "-30d"
+    reviewed:
+      eq: false
+    status:
+      in: ["draft", "active"]
+    summary:
+      exists: false
+  exclude_where:
+    # Any condition under exclude_where skips the note:
+    tags:
+      contains: "private"
+```
+
+| What you want to check | Options |
+| --- | --- |
+| Match values | `eq`, `not_eq`, `in`, `not_in` |
+| Tags & lists | `contains`, `contains_any`, `not_contains`, `not_contains_any` |
+| Blank or filled | `exists` (`false` finds blank properties; `true` requires one) |
+| Numbers | `lt`, `lte`, `gt`, `gte` |
+| Dates | `before`, `on_or_before`, `after`, `on_or_after` |
+
+- **How checks combine:** `exclude` skips any listed folder. Every `where` check must match. Any `exclude_where` check skips the note.
+- **What happens if a property is blank or missing:** In `where`, blank/missing notes are skipped — except with `exists: false`, `not_contains`, and `not_contains_any`. In `exclude_where`, missing properties are ignored.
+- **How `file.date` works (Obsidian Bases-style automatic date):** `file.date` is **not** a Property you add to your notes — it's a built-in shortcut inside `where` / `exclude_where` that finds each note's date by checking three places in order:
+  1. **Filename date first** — looks for `YYYY-MM-DD` in the filename (e.g. `2026-12-24 Standup.md`).
+  2. **Note Properties second** — by default checks `date`, `created`, `file-created`, `created_at`, and `date_created` (using the first valid date found).
+  3. **Last edited date last** — falls back to the file's last-modified date.
+  - **Customize `file.date` for your vault (optional):** Add `date_fields` at the top of your rules note (in frontmatter or a YAML block) to override the step 2 Property list without touching any individual rule:
+    ```yaml
+    ---
+    date_fields:
+      - published_on
+      - created_at
+    ---
+    ```
+  - Comparisons use calendar days only (UTC, time-of-day ignored) and accept exact dates (`"2026-01-01"`), `"today"`, `"yesterday"`, or relative offsets (`"-7d"`, `"-30d"`, `"-2w"`, `"-3m"`, `"-1y"`).
+  - Use `file.filename_date` to check *only* the filename date, `file.mtime` to *always* use the last-edited date, or a Property name like `published_on:` to check only that Property.
+- **Tags and note links:** For `tags`, `#` and capitalization don't matter. Note links like `[[AI|Artificial Intelligence]]` match by note name (`AI`). True/false checks match `true` or `false` exactly.
+
+### Running Rules in Order (Chaining)
+
+You don't need any special keyword to link two rules together. Just check a property created by **Step 1** inside **Step 2**'s `where` filter — Decisions automatically sees the connection and runs Step 1 first when needed.
+
+```yaml
+publish-guard:
+  description: "Step 1: checks for private or work details."
+  glob: "Public/**/*.md"
+  version: 1
+  fields:
+    contains_pii:
+      type: noul
+      write_mode: update
+      instructions: "Contains personal addresses, phone numbers, emails, or financial/medical details?"
+    work_confidential:
+      type: noul
+      write_mode: update
+      instructions: "Contains internal employer metrics, unreleased plans, or proprietary details?"
+    contains_secrets:
+      type: noul
+      write_mode: update
+      instructions: "Looks like an API key, token, password, or private URL?"
+
+publish-ready:
+  description: "Step 2: runs after publish-guard clears a note."
+  glob: "Public/**/*.md"
+  version: 1
+  where:
+    contains_pii:
+      eq: false
+    work_confidential:
+      eq: false
+    contains_secrets:
+      eq: false
+  fields:
+    publish_ready:
+      type: noul
+      write_mode: update
+      instructions: "Is this note polished, complete, and ready for outside readers?"
+```
+
+When notes match `publish-ready`'s folder but haven't been checked by `publish-guard` yet:
+- The Decisions popover marks `publish-ready` as **Waiting on rule** (or **`+N waiting`** when some notes are already ready) with a **Run earlier rule…** button.
+- The bulk preview screen offers **Run `publish-guard` first** so both steps run in order (`publish-guard → publish-ready`).
+- In **Settings → Decisions → Rule templates (copy & paste)**, open the **Filters** tab, the **Chained** tab, or the **Filter & chaining guide** to click any option and copy a ready-to-paste block.
 
 ## Multi-Device State (`decisions_state`)
 
@@ -90,16 +188,16 @@ decisions_state:
 
 ## Commands
 
-- **Run ruleset…** — Launch bulk classification or backfill for a chosen ruleset (or all). Configure sample size (default `10`; presets `5 / 10 / 20 / 50 / 100 / All`), missing-field-only targeting, existing-value handling, and force re-evaluation. When **Preview before applying to multiple notes** is enabled (default), opens the interactive review modal with per-field confidence tuning, per-field fallback overrides, prerequisite backfill diagnostics & chained multi-stage backfills, adaptive parallel concurrency (steps down on HTTP 429), paginated lazy diffs, Markdown report export, and a stale-edit guard.
-- **Classify active note** — Evaluate the current note and inspect probabilities and proposed patches before writing.
-- **Open ruleset note** — Open the configured ruleset note or YAML file.
-- **Initialize ruleset** — Create a starter `decision-plugin.md` (or `.yaml`) file if missing.
+- **Open Decisions panel** — Open the main Decisions panel (same as clicking the status bar) to check rule status, preview the current note, or launch a bulk run. Choose sample size (default `10`; presets `5 / 10 / 20 / 50 / 100 / All matching notes`), blank-property re-checks, existing-value handling, and chained multi-step runs. When **Preview before applying to multiple notes** is enabled (default), opens the interactive **Classification preview** with confidence sliders, low-confidence settings, automatic **Run earlier rule…** prompts, adjustable **Bulk run speed**, paginated diffs, Markdown export, and stale-edit protection.
+- **Classify current note (preview)** — Preview classification on the current note and inspect confidence scores and proposed Property changes before anything is saved.
+- **Open rules note** — Open the configured rules note or YAML file.
+- **Create starter rules note** — Create a starter `decision-plugin.md` (or `.yaml`) file if missing.
 
 ## Agent Skill & Obsidian CLI
 
 The plugin bundles a single-source-of-truth Agent Skill ([`skills/obsidian-decisions/SKILL.md`](./skills/obsidian-decisions/SKILL.md)) directly into `main.js`.
 
-- **Install in your vault:** Click **Install / Update skill** in **Settings → Decisions → Agent & CLI integration** (or run `obsidian decisions:install-skill`). This writes `.agents/skills/obsidian-decisions/SKILL.md` so AI agents auto-discover it vault-wide.
+- **Install in your vault:** Click **Install / Update skill** in **Settings → Decisions → AI assistants & command line (optional)** (or run `obsidian decisions:install-skill`). This writes `.agents/skills/obsidian-decisions/SKILL.md` so AI agents auto-discover it vault-wide.
 - **Copy to clipboard:** Click **Copy skill** to paste the instructions into another agent.
 - **Obsidian CLI commands** (registered via `registerCliHandler`; run serially):
   - `obsidian decisions:help [format=markdown|json]` — Returns live vault config (`rulesetPath`, `model`, loaded rulesets) plus the bundled Agent Skill.

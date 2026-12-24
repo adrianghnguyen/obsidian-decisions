@@ -62,7 +62,7 @@ export class RulesetFileModal extends FuzzySuggestModal<TFile> {
   constructor(app: App, onPick: (path: string) => void | Promise<void>) {
     super(app);
     this.onPick = onPick;
-    this.setPlaceholder("Choose a Markdown (.md) or YAML (.yaml) ruleset file...");
+    this.setPlaceholder("Choose the note containing your rules (.md or .yaml)...");
   }
 
   getItems(): TFile[] {
