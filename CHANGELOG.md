@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## 0.14.2-beta.4
+
+Makes rule templates and filter chips self-explanatory at a glance and clearly explains how the `$date` shortcut resolves dates.
+
+- **Plain-English chip labels (`src/plugin/settings.ts`):** Added inline hints directly on cryptic chips (`eq (equals)`, `not_eq (not equal)`, `in (one of)`, `not_in (none of)`, `exists (blank or filled)`, `lt (<)`, `lte (<=)`, `gt (>)`, `gte (>=)`, `$date (auto)`, `$filename_date (filename)`, `$mtime (last edited)`, `exclude_where (skip if)`) and opened every chip's copyable YAML block with a plain-English `#` comment.
+- **Annotated rule templates & `$date` explanation (`src/plugin/settings.ts`, `src/plugin/settings-tab.ts`, `README.md`):** Added line-by-line plain-English comments across `Ruleset`, `Yes / No`, `Choice`, `Score`, `Auto-tags`, `Filters`, `Time range`, and `Chained` (replacing `contains_pii` / `work_confidential` with `has_private_info` / `has_work_secrets`), removed noisy `triage_mode` override clutter from field templates, clearly documented that `$date` is a built-in shortcut (1. filename `YYYY-MM-DD`, 2. `date` / `file-created` / `created` Properties, 3. last edited date), and simplified the 3 bottom guide tips.
+
 ## 0.14.2-beta.3
 
 Rewrites user-facing UI text and documentation in plain English for first-time Obsidian users without changing any YAML schema keys, CLI commands, or command IDs.
