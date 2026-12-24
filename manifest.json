@@ -1,7 +1,7 @@
 {
   "id": "obsidian-decisions",
   "name": "Decisions",
-  "version": "0.15.2-beta.1",
+  "version": "0.15.2",
   "minAppVersion": "1.11.0",
   "description": "Classify and enrich Obsidian notes using YAML-defined rulesets and Google's Gemini Decisions API.",
   "author": "Adrian Nguyen",
