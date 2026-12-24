@@ -166,55 +166,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName("YAML templates").setHeading();
     this.renderYamlTemplatesCard(containerEl);
 
-    new Setting(containerEl).setName("Automation & multi-device safety").setHeading();
-
-    new Setting(containerEl)
-      .setName("Auto-run on edit (this device only)")
-      .setDesc(
-        "Saved only on this device (not synced). Turn this on for one main desktop and leave other devices manual so they don't overwrite each other."
-      )
-      .addToggle((toggle) =>
-        toggle.setValue(getDeviceAutoRunEnabled()).onChange((value) => {
-          setDeviceAutoRunEnabled(value);
-          new Notice(
-            value
-              ? "Auto-run enabled on this device."
-              : "Auto-run disabled on this device."
-          );
-        })
-      );
-
-    new Setting(containerEl)
-      .setName("Wait after editing (seconds)")
-      .setDesc(
-        "Wait this many seconds after you stop editing a note before checking it automatically."
-      )
-      .addText((text) =>
-        text
-          .setPlaceholder("45")
-          .setValue(String(this.plugin.settings.cooldownSeconds))
-          .onChange(async (value) => {
-            const parsed = Number.parseInt(value, 10);
-            if (Number.isFinite(parsed) && parsed >= 0) {
-              this.plugin.settings.cooldownSeconds = parsed;
-              await this.plugin.saveSettings();
-            }
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("Preview before applying to multiple notes")
-      .setDesc(
-        "Show a summary with value charts and diffs so you can approve changes before anything is written."
-      )
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.requireBulkApproval)
-          .onChange(async (value) => {
-            this.plugin.settings.requireBulkApproval = value;
-            await this.plugin.saveSettings();
-          })
-      );
+    new Setting(containerEl).setName("Classification defaults").setHeading();
 
     new Setting(containerEl)
       .setName("When AI isn't confident")
@@ -229,6 +181,70 @@ export class DecisionsSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.defaultTriageMode)
           .onChange(async (value) => {
             this.plugin.settings.defaultTriageMode = value as TriageMode;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl).setName("Auto-run on edit").setHeading();
+
+    const deviceAutoRunEnabled = getDeviceAutoRunEnabled();
+    const cooldownNote = deviceAutoRunEnabled
+      ? "Wait this many seconds after you stop editing a note before checking it automatically."
+      : "Wait this many seconds after you stop editing (synced setting — currently paused on this device because auto-run is off).";
+
+    const autoRunSetting = new Setting(containerEl)
+      .setName("Auto-run on edit (this device only)")
+      .setDesc(
+        "Saved only on this device (not synced). Turn this on for one main desktop and leave other devices manual so they don't overwrite each other."
+      );
+    const cooldownSubrow = containerEl.createDiv({
+      cls: `decisions-settings-subrow${deviceAutoRunEnabled ? "" : " is-muted"}`,
+    });
+    const cooldownSetting = new Setting(cooldownSubrow)
+      .setName("Wait after editing (seconds)")
+      .setDesc(cooldownNote)
+      .addText((text) => {
+        text.inputEl.setAttr("inputmode", "numeric");
+        text
+          .setPlaceholder("45")
+          .setValue(String(this.plugin.settings.cooldownSeconds))
+          .onChange(async (value) => {
+            const parsed = Number.parseInt(value, 10);
+            if (Number.isFinite(parsed) && parsed >= 0) {
+              this.plugin.settings.cooldownSeconds = parsed;
+              await this.plugin.saveSettings();
+            }
+          });
+      });
+    autoRunSetting.addToggle((toggle) =>
+      toggle.setValue(deviceAutoRunEnabled).onChange((value) => {
+        setDeviceAutoRunEnabled(value);
+        cooldownSubrow.toggleClass("is-muted", !value);
+        cooldownSetting.setDesc(
+          value
+            ? "Wait this many seconds after you stop editing a note before checking it automatically."
+            : "Wait this many seconds after you stop editing (synced setting — currently paused on this device because auto-run is off)."
+        );
+        new Notice(
+          value
+            ? "Auto-run enabled on this device."
+            : "Auto-run disabled on this device."
+        );
+      })
+    );
+
+    new Setting(containerEl).setName("Bulk runs").setHeading();
+
+    new Setting(containerEl)
+      .setName("Preview before applying to multiple notes")
+      .setDesc(
+        "Show a summary with value charts and diffs so you can approve changes before anything is written."
+      )
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.requireBulkApproval)
+          .onChange(async (value) => {
+            this.plugin.settings.requireBulkApproval = value;
             await this.plugin.saveSettings();
           })
       );
@@ -296,12 +312,16 @@ export class DecisionsSettingTab extends PluginSettingTab {
     });
 
     if (this.plugin.settings.bulkConcurrency === "auto") {
-      new Setting(containerEl)
+      const thresholdSubrow = containerEl.createDiv({
+        cls: "decisions-settings-subrow",
+      });
+      new Setting(thresholdSubrow)
         .setName("Parallel threshold (notes)")
         .setDesc(
           `Switch from sequential to ${DEFAULT_AUTO_PARALLEL_WORKERS} parallel requests automatically when a bulk run has at least this many pending notes.`
         )
-        .addText((text) =>
+        .addText((text) => {
+          text.inputEl.setAttr("inputmode", "numeric");
           text
             .setPlaceholder(String(DEFAULT_BULK_PARALLEL_THRESHOLD))
             .setValue(String(normalizedThreshold))
@@ -317,8 +337,8 @@ export class DecisionsSettingTab extends PluginSettingTab {
                 }
                 await this.plugin.saveSettings();
               }
-            })
-        );
+            });
+        });
     }
 
     new Setting(containerEl).setName("Agent & CLI integration").setHeading();

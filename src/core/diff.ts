@@ -973,3 +973,35 @@ export function applyDefaultTriageModes(
     (plan) => applyTriageMode([plan], plan.defaultTriageMode ?? "write_flags")[0]
   );
 }
+
+/**
+ * Returns the confidence score for a written field matching `valueLabel`, using
+ * the exact same predicate as `summarizeBulkFieldOverviews` so Step 2 counts
+ * and Step 3 filtered counts always stay 1:1.
+ */
+export function getWrittenFieldConfidence(
+  item: { plans: EvaluationPlan[] },
+  rulesetId: string,
+  field: string,
+  valueLabel: string
+): number | null {
+  for (const plan of item.plans) {
+    if (plan.rulesetId !== rulesetId) continue;
+    for (const ev of plan.fieldEvaluations) {
+      if (
+        ev.field !== field ||
+        ev.status === "missing_answer" ||
+        ev.status === "skip_existing"
+      ) {
+        continue;
+      }
+      if (
+        ev.field in plan.fieldPatches &&
+        String(plan.fieldPatches[ev.field]) === valueLabel
+      ) {
+        return ev.probabilityOrConfidence;
+      }
+    }
+  }
+  return null;
+}

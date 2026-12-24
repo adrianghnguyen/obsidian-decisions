@@ -9,6 +9,7 @@ import {
   applyTriageMode,
   buildFrontmatterDiff,
   formatFieldChangeLabel,
+  getWrittenFieldConfidence,
   isGuessSelectableEvaluation,
   makeOverwriteKey,
   renderBulkDryRunMarkdownReport,
@@ -292,6 +293,13 @@ export class BulkRunConfigModal extends Modal {
 
   private render(): void {
     const { contentEl, modalEl } = this;
+    const prevScrollTop =
+      contentEl.querySelector<HTMLElement>(".decisions-bulk-modal-body")?.scrollTop ?? 0;
+    const prevActiveId =
+      document.activeElement instanceof HTMLElement &&
+      contentEl.contains(document.activeElement)
+        ? document.activeElement.id
+        : "";
     modalEl.addClass("decisions-bulk-modal", "is-config");
     contentEl.addClass("decisions-bulk-modal-content");
     contentEl.empty();
@@ -675,7 +683,25 @@ export class BulkRunConfigModal extends Modal {
       });
     }
 
-    const rulesetSetting = new Setting(bodyEl)
+    const createConfigGroup = (
+      title: string,
+      opts?: { badge?: string; extraClass?: string }
+    ): HTMLDivElement => {
+      const group = bodyEl.createDiv({
+        cls: `decisions-config-group${opts?.extraClass ? ` ${opts.extraClass}` : ""}`,
+      });
+      const header = group.createDiv({ cls: "decisions-config-group-header" });
+      header.createDiv({ cls: "decisions-config-group-title", text: title });
+      if (opts?.badge) {
+        header.createSpan({ cls: "decisions-config-group-badge", text: opts.badge });
+      }
+      return group;
+    };
+
+    // Group 1: Scope
+    const scopeGroup = createConfigGroup("Scope");
+
+    const rulesetSetting = new Setting(scopeGroup)
       .setName("Ruleset")
       .setDesc("Check notes using one ruleset or all rulesets.")
       .addDropdown((dropdown) => {
@@ -717,7 +743,7 @@ export class BulkRunConfigModal extends Modal {
       const ruleset = this.config.rulesets[this.selectedRulesetId];
       const fieldNames = Object.keys(ruleset?.fields ?? {});
       if (fieldNames.length > 0) {
-        const fieldSetting = new Setting(bodyEl)
+        const fieldSetting = new Setting(scopeGroup)
           .setName("Single property (optional)")
           .setDesc(
             "Only check one property instead of every property in the ruleset."
@@ -751,7 +777,7 @@ export class BulkRunConfigModal extends Modal {
         : showRandomize
           ? "Maximum notes to check in this run. Enable Randomize to shuffle matching notes before picking the sample."
           : "Maximum notes to check in this run. You can run again later to continue with the remaining notes.";
-    const sampleSetting = new Setting(bodyEl)
+    const sampleSetting = new Setting(scopeGroup)
       .setName("Sample size")
       .setDesc(sampleDesc)
       .addDropdown((dropdown) => {
@@ -792,7 +818,7 @@ export class BulkRunConfigModal extends Modal {
       });
     }
 
-    new Setting(bodyEl)
+    new Setting(scopeGroup)
       .setName("Time range")
       .setDesc(
         "Limit this dry run to notes within a date window. Capped runs pick the newest notes in the range first."
@@ -812,118 +838,163 @@ export class BulkRunConfigModal extends Modal {
           });
       });
 
-    if (this.timeRangePreset === "custom") {
-      const rangeRow = bodyEl.createDiv({ cls: "decisions-date-range-row" });
-
-      const fromGroup = rangeRow.createDiv({ cls: "decisions-date-input-group" });
-      fromGroup.createEl("label", {
-        text: "From",
-        attr: { for: "decisions-range-from" },
-      });
-      const fromInput = fromGroup.createEl("input", {
-        type: "date",
-        attr: { id: "decisions-range-from", value: this.customFrom },
-      });
-      fromInput.addEventListener("change", () => {
-        this.customFrom = fromInput.value;
-        this.render();
-      });
-
-      const toGroup = rangeRow.createDiv({ cls: "decisions-date-input-group" });
-      toGroup.createEl("label", {
-        text: "To",
-        attr: { for: "decisions-range-to" },
-      });
-      const toInput = toGroup.createEl("input", {
-        type: "date",
-        attr: { id: "decisions-range-to", value: this.customTo },
-      });
-      toInput.addEventListener("change", () => {
-        this.customTo = toInput.value;
-        this.render();
-      });
-
-      if (this.isInvalidCustomRange()) {
-        bodyEl.createDiv({
-          cls: "decisions-warning-box",
-          text: `"From" date (${this.customFrom}) must be on or before "To" date (${this.customTo}).`,
-        });
-      }
-    }
-
     if (this.timeRangePreset !== "all") {
-      const dateSourceSetting = new Setting(bodyEl)
-        .setName("Date source")
-        .setDesc(
-          this.dateSource === "auto"
-            ? "Checks filename YYYY-MM-DD first, then frontmatter (date / file-created / created), then file modified time."
-            : this.dateSource === "filename"
-              ? "Only matches notes with a YYYY-MM-DD date in the filename."
-              : this.dateSource === "frontmatter"
-                ? "Reads a specific date property from frontmatter."
-                : "Uses each note's file modified timestamp."
-        )
-        .addDropdown((dropdown) => {
-          dropdown
-            .addOption("auto", "Auto (filename → frontmatter → modified)")
-            .addOption("filename", "Filename date (YYYY-MM-DD)")
-            .addOption("frontmatter", "Frontmatter property")
-            .addOption("mtime", "File modified time")
-            .setValue(this.dateSource)
-            .onChange((value) => {
-              this.dateSource = value as TimeRangeDateSource;
-              this.render();
-            });
+      const timeRangePanel = scopeGroup.createDiv({
+        cls: "decisions-time-range-panel",
+      });
+
+      if (this.timeRangePreset === "custom") {
+        const rangeRow = timeRangePanel.createDiv({
+          cls: "decisions-time-range-dates",
         });
 
-      if (this.dateSource === "frontmatter") {
-        dateSourceSetting.addText((text) =>
-          text
-            .setPlaceholder("file-created")
-            .setValue(this.dateFrontmatterField)
-            .onChange((value) => {
-              this.dateFrontmatterField = value.trim();
-            })
-        );
-        const inputEl = dateSourceSetting.controlEl.querySelector("input");
-        if (inputEl) {
-          inputEl.addEventListener("change", () => this.render());
+        const fromGroup = rangeRow.createDiv({ cls: "decisions-date-input-group" });
+        fromGroup.createEl("label", {
+          text: "From",
+          attr: { for: "decisions-range-from" },
+        });
+        const fromInput = fromGroup.createEl("input", {
+          type: "date",
+          attr: { id: "decisions-range-from", value: this.customFrom },
+        });
+        fromInput.addEventListener("change", () => {
+          this.customFrom = fromInput.value;
+          this.render();
+        });
+
+        const toGroup = rangeRow.createDiv({ cls: "decisions-date-input-group" });
+        toGroup.createEl("label", {
+          text: "To",
+          attr: { for: "decisions-range-to" },
+        });
+        const toInput = toGroup.createEl("input", {
+          type: "date",
+          attr: { id: "decisions-range-to", value: this.customTo },
+        });
+        toInput.addEventListener("change", () => {
+          this.customTo = toInput.value;
+          this.render();
+        });
+
+        if (this.isInvalidCustomRange()) {
+          timeRangePanel.createDiv({
+            cls: "decisions-warning-box decisions-time-range-warning",
+            text: `"From" date (${this.customFrom}) must be on or before "To" date (${this.customTo}).`,
+          });
         }
       }
+
+      const sourceRow = timeRangePanel.createDiv({
+        cls: "decisions-time-range-source",
+      });
+      sourceRow.createEl("label", {
+        cls: "decisions-time-range-source-label",
+        text: "Date source",
+        attr: { for: "decisions-date-source-select" },
+      });
+      const sourceSelect = sourceRow.createEl("select", {
+        cls: "dropdown decisions-time-range-source-select",
+        attr: { id: "decisions-date-source-select" },
+      });
+      const sourceOptions: Array<[TimeRangeDateSource, string]> = [
+        ["auto", "Auto (filename → frontmatter → modified)"],
+        ["filename", "Filename date (YYYY-MM-DD)"],
+        ["frontmatter", "Frontmatter property"],
+        ["mtime", "File modified time"],
+      ];
+      for (const [value, label] of sourceOptions) {
+        const opt = sourceSelect.createEl("option", { value, text: label });
+        if (value === this.dateSource) {
+          opt.selected = true;
+        }
+      }
+      sourceSelect.addEventListener("change", () => {
+        this.dateSource = sourceSelect.value as TimeRangeDateSource;
+        this.render();
+      });
+
+      if (this.dateSource === "frontmatter") {
+        const fmInput = sourceRow.createEl("input", {
+          type: "text",
+          cls: "decisions-time-range-fm-input",
+          attr: {
+            id: "decisions-date-fm-input",
+            placeholder: "file-created",
+            value: this.dateFrontmatterField,
+            "aria-label": "Frontmatter date property name",
+          },
+        });
+        fmInput.addEventListener("input", () => {
+          this.dateFrontmatterField = fmInput.value.trim();
+        });
+        fmInput.addEventListener("change", () => {
+          this.dateFrontmatterField = fmInput.value.trim();
+          this.render();
+        });
+      }
+
+      const sourceHint =
+        this.dateSource === "auto"
+          ? "Checks filename YYYY-MM-DD first, then frontmatter (date / file-created / created), then file modified time."
+          : this.dateSource === "filename"
+            ? "Only matches notes with a YYYY-MM-DD date in the filename."
+            : this.dateSource === "frontmatter"
+              ? "Reads a specific date property from frontmatter (defaults to file-created if left blank)."
+              : "Uses each note's file modified timestamp.";
+      timeRangePanel.createDiv({
+        cls: "decisions-time-range-hint",
+        text: sourceHint,
+      });
     }
+
+    // Group 2: Which notes to include
+    const includeGroup = createConfigGroup("Which notes to include", {
+      badge: this.force ? "All eligible notes included" : undefined,
+    });
+    const subsumedWrap = includeGroup.createDiv({
+      cls: `decisions-config-subsumed${this.force ? " is-disabled" : ""}`,
+    });
 
     const ruleChangedHint =
       preflight.ruleChanged > 0
         ? `${preflight.ruleChanged} matching ${preflight.ruleChanged === 1 ? "note has" : "notes have"} an older ruleset hash. `
         : "";
-    new Setting(bodyEl)
+    new Setting(subsumedWrap)
       .setName("Include notes with outdated rule")
       .setDesc(`${ruleChangedHint}Turn off to only classify new or edited notes.`)
-      .addToggle((toggle) =>
-        toggle.setValue(this.includeRuleChanged).onChange((value) => {
-          this.includeRuleChanged = value;
-          this.render();
-        })
-      );
+      .addToggle((toggle) => {
+        toggle
+          .setValue(this.includeRuleChanged)
+          .setDisabled(this.force)
+          .onChange((value) => {
+            this.includeRuleChanged = value;
+            this.render();
+          });
+      });
 
     const missingFieldsHint =
       preflight.missingFields > 0
         ? `${preflight.missingFields} up-to-date ${preflight.missingFields === 1 ? "note still has" : "notes still have"} blank target fields. Re-check them without forcing all notes.`
         : "Re-check already processed notes that still have blank target fields.";
-    new Setting(bodyEl)
+    new Setting(subsumedWrap)
       .setName("Include notes with missing fields")
       .setDesc(missingFieldsHint)
-      .addToggle((toggle) =>
-        toggle.setValue(this.includeMissingFields).onChange((value) => {
-          this.includeMissingFields = value;
-          this.render();
-        })
-      );
+      .addToggle((toggle) => {
+        toggle
+          .setValue(this.includeMissingFields)
+          .setDisabled(this.force)
+          .onChange((value) => {
+            this.includeMissingFields = value;
+            this.render();
+          });
+      });
 
-    new Setting(bodyEl)
+    new Setting(includeGroup)
       .setName("Re-check already processed notes")
       .setDesc(
-        "Include notes that were already checked before or edited recently. Does not overwrite existing property values on its own."
+        this.force
+          ? "Overrides the two filters above so all eligible notes are re-checked. Does not overwrite existing values on its own."
+          : "Include notes that were already checked before or edited recently. Does not overwrite existing property values on its own."
       )
       .addToggle((toggle) =>
         toggle.setValue(this.force).onChange((value) => {
@@ -932,6 +1003,9 @@ export class BulkRunConfigModal extends Modal {
         })
       );
 
+    // Group 3: Write behavior
+    const writeGroup = createConfigGroup("Write behavior");
+
     const existingDesc =
       this.existingMode === "respect_rules"
         ? "Keeps your existing values untouched and only fills empty properties (always resets here next time)."
@@ -939,7 +1013,7 @@ export class BulkRunConfigModal extends Modal {
           ? "Shows AI suggestions next to your existing values, unchecked by default so you choose which ones to replace."
           : "Pre-selects confident AI changes over your existing values — you can still uncheck any before applying.";
 
-    new Setting(bodyEl)
+    new Setting(writeGroup)
       .setName("If a property already has a value")
       .setDesc(existingDesc)
       .addDropdown((dropdown) => {
@@ -954,7 +1028,7 @@ export class BulkRunConfigModal extends Modal {
           });
       });
 
-    new Setting(bodyEl)
+    new Setting(writeGroup)
       .setName("Uncertain fields")
       .setDesc(getTriageModeDesc(this.triageMode))
       .addDropdown((dropdown) => {
@@ -968,7 +1042,12 @@ export class BulkRunConfigModal extends Modal {
         });
       });
 
-    new Setting(bodyEl)
+    // Group 4: Run mode
+    const runModeGroup = createConfigGroup("Run mode", {
+      extraClass: this.skipDryRun ? "is-caution" : undefined,
+    });
+
+    new Setting(runModeGroup)
       .setName("Skip dry run & apply immediately")
       .setDesc(
         "Dry run is recommended so you can preview diffs and tune thresholds first. Enable this only if you already trust your ruleset."
@@ -989,8 +1068,8 @@ export class BulkRunConfigModal extends Modal {
         this.includePrerequisite && preflight.prerequisiteStageOrder.length > 1
           ? ` Both stages (${preflight.prerequisiteStageOrder.join(" → ")}) will write directly.`
           : "";
-      bodyEl.createDiv({
-        cls: "decisions-warning-box",
+      runModeGroup.createDiv({
+        cls: "decisions-warning-box decisions-config-group-warning",
         text: `Caution: Skipping dry run will evaluate and write frontmatter changes directly to matching notes without a preview.${chainedExtra}${cautionExtra}`,
       });
     }
@@ -1130,6 +1209,16 @@ export class BulkRunConfigModal extends Modal {
       this.close();
       this.onStart(opts);
     });
+
+    if (prevScrollTop > 0) {
+      bodyEl.scrollTop = prevScrollTop;
+    }
+    if (prevActiveId) {
+      const nextFocusEl = contentEl.querySelector<HTMLElement>(`#${prevActiveId}`);
+      if (nextFocusEl && !(nextFocusEl as HTMLInputElement).disabled) {
+        nextFocusEl.focus({ preventScroll: true });
+      }
+    }
   }
 
   onClose(): void {
@@ -1971,6 +2060,11 @@ export class BulkReviewModal extends Modal {
   private changedOnly = false;
   private aboveThresholdOnly = false;
   private flaggedOnly = false;
+  private valueFilter: {
+    rulesetId: string;
+    field: string;
+    valueLabel: string;
+  } | null = null;
   private page = 0;
 
   constructor(
@@ -2333,7 +2427,10 @@ export class BulkReviewModal extends Modal {
   }
 
   private getFilteredItems(adjustedMap: Map<string, DryRunFileItem>): DryRunFileItem[] {
-    return this.result.items.filter((item) => {
+    const vf = this.valueFilter;
+    const confidenceByPath = new Map<string, number>();
+
+    const matches = this.result.items.filter((item) => {
       if (this.changedOnly && !item.hasWouldChange) return false;
       if (this.aboveThresholdOnly) {
         const regatedPlans = this.getReGatedPlans(item);
@@ -2353,8 +2450,31 @@ export class BulkReviewModal extends Modal {
           return false;
         }
       }
+      if (vf) {
+        const adjusted = adjustedMap.get(item.path) ?? this.getAdjustedItem(item);
+        const conf = getWrittenFieldConfidence(
+          adjusted,
+          vf.rulesetId,
+          vf.field,
+          vf.valueLabel
+        );
+        if (conf === null) {
+          return false;
+        }
+        confidenceByPath.set(item.path, conf);
+      }
       return true;
     });
+
+    if (vf) {
+      matches.sort((a, b) => {
+        const confA = confidenceByPath.get(a.path) ?? 0;
+        const confB = confidenceByPath.get(b.path) ?? 0;
+        return confA - confB || a.path.localeCompare(b.path);
+      });
+    }
+
+    return matches;
   }
 
   private getAdjustedItem(item: DryRunFileItem): DryRunFileItem {
@@ -2642,7 +2762,11 @@ export class BulkReviewModal extends Modal {
 
     // Filter buttons
     const filterBar = step3Body.createDiv({ cls: "decisions-filter-group decisions-step3-filters" });
-    const noSubFilter = !this.changedOnly && !this.aboveThresholdOnly && !this.flaggedOnly;
+    const noSubFilter =
+      !this.changedOnly &&
+      !this.aboveThresholdOnly &&
+      !this.flaggedOnly &&
+      !this.valueFilter;
 
     const allModifiedBtn = filterBar.createEl("button", {
       text: `All modified (${stats.filesToModify})`,
@@ -2656,6 +2780,7 @@ export class BulkReviewModal extends Modal {
       this.changedOnly = false;
       this.aboveThresholdOnly = false;
       this.flaggedOnly = false;
+      this.valueFilter = null;
       this.page = 0;
       this.render();
     });
@@ -2701,6 +2826,35 @@ export class BulkReviewModal extends Modal {
       this.render();
     });
 
+    if (this.valueFilter) {
+      const vf = this.valueFilter;
+      const pillBtn = filterBar.createEl("button", {
+        cls: "decisions-value-filter-pill",
+        attr: {
+          type: "button",
+          "aria-label": `Clear value filter ${vf.field} = ${vf.valueLabel}`,
+          title: "Click to clear this value filter",
+        },
+      });
+      pillBtn.createSpan({
+        cls: "decisions-value-filter-pill-label",
+        text: `${vf.field} = ${vf.valueLabel} (${filtered.length})`,
+      });
+      pillBtn.createSpan({
+        cls: "decisions-value-filter-pill-sort",
+        text: "· lowest confidence first",
+      });
+      pillBtn.createSpan({
+        cls: "decisions-value-filter-pill-close",
+        text: "×",
+      });
+      pillBtn.addEventListener("click", () => {
+        this.valueFilter = null;
+        this.page = 0;
+        this.render();
+      });
+    }
+
     // Side-by-side split view: live note preview pane (left) + paginated note list (right)
     const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
     if (this.page >= totalPages) {
@@ -2725,10 +2879,43 @@ export class BulkReviewModal extends Modal {
     const listEl = splitEl.createDiv({ cls: "decisions-file-list" });
     this.listEl = listEl;
     if (pageItems.length === 0) {
-      listEl.createDiv({
+      const hasOtherFilter =
+        this.changedOnly || this.aboveThresholdOnly || this.flaggedOnly;
+      const emptyWrap = listEl.createDiv({ cls: "decisions-empty-filter-state" });
+      emptyWrap.createDiv({
         cls: "decisions-preview-meta",
-        text: "No notes match the current filter.",
+        text: this.valueFilter
+          ? hasOtherFilter
+            ? `No notes match ${this.valueFilter.field} = ${this.valueFilter.valueLabel} with the other active filters.`
+            : `No notes currently match ${this.valueFilter.field} = ${this.valueFilter.valueLabel}.`
+          : "No notes match the current filter.",
       });
+      if (this.valueFilter) {
+        const btnRow = emptyWrap.createDiv({ cls: "decisions-filter-group" });
+        const clearBtn = btnRow.createEl("button", {
+          text: "Clear value filter",
+          attr: { type: "button" },
+        });
+        clearBtn.addEventListener("click", () => {
+          this.valueFilter = null;
+          this.page = 0;
+          this.render();
+        });
+        if (hasOtherFilter) {
+          const resetAllBtn = btnRow.createEl("button", {
+            text: "Reset all filters",
+            attr: { type: "button" },
+          });
+          resetAllBtn.addEventListener("click", () => {
+            this.changedOnly = false;
+            this.aboveThresholdOnly = false;
+            this.flaggedOnly = false;
+            this.valueFilter = null;
+            this.page = 0;
+            this.render();
+          });
+        }
+      }
     } else {
       for (const item of pageItems) {
         this.renderFileRow(listEl, item);
@@ -4004,7 +4191,7 @@ export class BulkReviewModal extends Modal {
     });
     titleGroup.createSpan({
       cls: "decisions-preview-meta",
-      text: "Click any row to adjust its cutoff in Step 1",
+      text: "Click a row to tune its cutoff · click a value to filter Step 3",
     });
     header.createSpan({
       cls: "decisions-preview-meta",
@@ -4030,11 +4217,6 @@ export class BulkReviewModal extends Modal {
 
       const row = body.createDiv({
         cls: `decisions-overview-row${isSelected ? " is-selected" : ""}`,
-        attr: {
-          role: "button",
-          tabindex: "0",
-          "aria-label": `Select ${ov.field} to adjust its threshold in Step 1`,
-        },
       });
       const activateRow = (): void => {
         if (this.savedFieldThresholds.has(fieldKey)) {
@@ -4043,15 +4225,23 @@ export class BulkReviewModal extends Modal {
         }
       };
       row.addEventListener("click", activateRow);
-      row.addEventListener("keydown", (evt) => {
+
+      // Column 1: Property + min X% pill + effective fallback badge (valid sibling button)
+      const propCol = row.createDiv({
+        cls: "decisions-overview-col-prop",
+        attr: {
+          role: "button",
+          tabindex: "0",
+          "aria-label": `Select ${ov.field} to adjust its threshold in Step 1`,
+        },
+      });
+      propCol.addEventListener("keydown", (evt) => {
         if (evt.key === "Enter" || evt.key === " ") {
           evt.preventDefault();
+          evt.stopPropagation();
           activateRow();
         }
       });
-
-      // Column 1: Property + min X% pill + effective fallback badge
-      const propCol = row.createDiv({ cls: "decisions-overview-col-prop" });
       const propLeft = propCol.createDiv({ cls: "decisions-dist-card-title-group" });
       propLeft.createEl("code", {
         text: multiRuleset ? `${ov.rulesetId} · ${ov.field}` : ov.field,
@@ -4125,22 +4315,76 @@ export class BulkReviewModal extends Modal {
           text: `None written at min ${effPct}%`,
         });
       } else {
+        const activeFilterInRow =
+          this.valueFilter !== null &&
+          this.valueFilter.rulesetId === ov.rulesetId &&
+          this.valueFilter.field === ov.field
+            ? this.valueFilter.valueLabel
+            : null;
+
+        const toggleValueFilter = (label: string, evt: Event): void => {
+          evt.stopPropagation();
+          if (
+            this.valueFilter &&
+            this.valueFilter.rulesetId === ov.rulesetId &&
+            this.valueFilter.field === ov.field &&
+            this.valueFilter.valueLabel === label
+          ) {
+            this.valueFilter = null;
+          } else {
+            this.valueFilter = {
+              rulesetId: ov.rulesetId,
+              field: ov.field,
+              valueLabel: label,
+            };
+          }
+          if (this.savedFieldThresholds.has(fieldKey)) {
+            this.selectedThresholdTarget = targetKey;
+          }
+          this.page = 0;
+          this.render();
+        };
+
         const segTrack = mixCol.createDiv({ cls: "decisions-overview-seg-track" });
         for (const entry of ov.appliedEntries) {
+          const isActiveVal = activeFilterInRow === entry.label;
+          const isDimmedVal = activeFilterInRow !== null && !isActiveVal;
           const seg = segTrack.createDiv({
-            cls: "decisions-overview-seg-fill",
+            cls: `decisions-overview-seg-fill is-clickable${isActiveVal ? " is-active-filter" : ""}${isDimmedVal ? " is-dimmed-filter" : ""}`,
             attr: {
-              "aria-label": `${entry.label}: ${entry.count} of ${ov.writtenCount} written (${entry.pct}%)`,
-              title: `${entry.label}: ${entry.count} of ${ov.writtenCount} written (${entry.pct}%)`,
+              role: "button",
+              tabindex: "0",
+              "aria-pressed": String(isActiveVal),
+              "aria-label": `${isActiveVal ? "Clear filter for" : "Filter Step 3 by"} ${ov.field} = ${entry.label}: ${entry.count} of ${ov.writtenCount} written (${entry.pct}%)`,
+              title: `${entry.label}: ${entry.count} of ${ov.writtenCount} written (${entry.pct}%) — click to ${isActiveVal ? "clear filter" : "filter Step 3"}`,
             },
           });
           seg.style.width = `${entry.exactPct}%`;
           seg.style.background = getValueColorVar(entry.label, colorValues);
+          seg.addEventListener("click", (evt) => toggleValueFilter(entry.label, evt));
+          seg.addEventListener("keydown", (evt) => {
+            if (evt.key === "Enter" || evt.key === " ") {
+              evt.preventDefault();
+              toggleValueFilter(entry.label, evt);
+            }
+          });
         }
 
         const mixRow = mixCol.createDiv({ cls: "decisions-overview-mix" });
         for (const entry of ov.appliedEntries.slice(0, 5)) {
-          const chip = mixRow.createSpan({ cls: "decisions-overview-mix-item" });
+          const isActiveVal = activeFilterInRow === entry.label;
+          const isDimmedVal = activeFilterInRow !== null && !isActiveVal;
+          const chip = mixRow.createEl("button", {
+            cls: `decisions-overview-mix-item is-clickable${isActiveVal ? " is-active-filter" : ""}${isDimmedVal ? " is-dimmed-filter" : ""}`,
+            attr: {
+              type: "button",
+              "aria-pressed": String(isActiveVal),
+              "aria-label": `${isActiveVal ? "Clear filter for" : "Filter Step 3 by"} ${ov.field} = ${entry.label} (${entry.count} notes, ${entry.pct}%)`,
+              title: isActiveVal
+                ? "Click to clear value filter"
+                : `Show notes where ${ov.field} = ${entry.label} (lowest confidence first)`,
+            },
+          });
           const sw = chip.createSpan({ cls: "decisions-val-swatch" });
           sw.style.background = getValueColorVar(entry.label, colorValues);
           chip.createSpan({
@@ -4151,6 +4395,7 @@ export class BulkReviewModal extends Modal {
             cls: "decisions-overview-mix-pct",
             text: `(${entry.pct}%)`,
           });
+          chip.addEventListener("click", (evt) => toggleValueFilter(entry.label, evt));
         }
         if (ov.appliedEntries.length > 5) {
           mixRow.createSpan({
