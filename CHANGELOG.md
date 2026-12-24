@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## 0.15.2
+
+Stable release promoting `0.15.2-beta.1`: defaults **Randomize** ON in Bulk classify and syncs the **Time range** description with the toggle state.
+
+- **Default `Randomize` ON in Bulk classify:** Starts sample previews shuffled for broader rule testing; turn off **Randomize** inline next to **Sample size** for predictable order.
+- **Dynamic **Time range** hint:** Updates the **Time range** description live based on whether **Sample size** and **Randomize** are active so it no longer promises newest-first order while shuffling.
+
 ## 0.15.2-beta.1
 
 - **Default `Randomize` ON in Bulk classify:** Starts sample previews shuffled for broader rule testing; turn off **Randomize** inline next to **Sample size** for predictable order.
