@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## 0.15.0-beta.1
+
+**Breaking change:** Replaces `$date`, `$filename_date`, and `$mtime` with Obsidian Bases-style `file.date`, `file.filename_date`, and `file.mtime` (no `$` alias support), and enforces keeping user-facing docs and in-plugin UI help in sync in `AGENTS.md`.
+
+- **Obsidian Bases `file.*` date keys (`src/core/filter.ts`, `src/core/dependencies.ts`, `src/core/ruleset-schema.ts`):** Switched built-in date filter keys to `file.date`, `file.filename_date`, and `file.mtime`. Legacy `$date` / `$filename_date` / `$mtime` keys now fail validation with a clear migration error suggesting `file.*`. Updated `dependencies.ts` to skip `file.*` built-in keys and `validateDateFields` to reject `file.*` (and `$*`) entries in `date_fields`.
+- **`AGENTS.md`, templates, docs & tests (`AGENTS.md`, `src/plugin/settings.ts`, `README.md`, `skills/obsidian-decisions/SKILL.md`, `src/core/__tests__/filter.test.ts`, `src/core/__tests__/dependencies.test.ts`, `src/core/__tests__/ruleset-schema.test.ts`, `src/plugin/__tests__/yaml-templates.test.ts`):** Added the rule requiring user-facing docs and plain-English in-plugin UI copy updates whenever external behavior or schema changes, updated all templates/chips/docs/skill to `file.*`, and added tests verifying legacy `$*` rejection.
+
 ## 0.14.2-beta.5
 
 Broadens `$date`'s default Property fallback list and adds optional root-level `date_fields` customization in the rules note (no new Settings UI clutter).
