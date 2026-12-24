@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## 0.13.0-beta.2
+
+Refines information gestalt across the bulk dry-run launch modal and Settings tab, adds clickable Step 2 value filtering/sorting in bulk review, and addresses findings from an independent UX functional review.
+
+- **Bulk launch modal gestalt (`src/plugin/bulk-modals.ts`, `styles.css`):** Grouped settings into four visual regions (**Scope**, **Which notes to include**, **Write behavior**, and **Run mode** with caution tint when skipping dry run). Combined **Time range**, custom **From / To** dates, and **Date source** (+ inline frontmatter property input with default hint) into one attached sub-panel, dimmed subsumed re-check toggles when **Re-check already processed notes** is enabled, and preserved scroll position and input focus across re-renders.
+- **Settings tab gestalt (`src/plugin/settings-tab.ts`, `styles.css`):** Split **Automation & multi-device safety** into **Classification defaults**, **Auto-run on edit** (with **Wait after editing** attached as a nested child sub-row), and **Bulk runs** (with **Parallel threshold** nested beneath **Bulk concurrency** when set to `Auto`). Added `inputmode="numeric"` to numeric inputs.
+- **Clickable Step 2 values (`src/core/diff.ts`, `src/plugin/bulk-modals.ts`, `styles.css`):** Added `getWrittenFieldConfidence` (exact 1:1 predicate parity with `summarizeBulkFieldOverviews`) and made Step 2 **Values chosen** chips and bar segments clickable filters that sync Step 1 to the property, filter Step 3 to matching notes sorted lowest-confidence first, show a wrap-safe dismissible filter pill, and display clear combined-filter empty-state actions.
+- **Accessibility & visual polish:** Removed nested `role="button"` from `.decisions-overview-row` (moving keyboard button semantics to `.decisions-overview-col-prop`), fixed clipped active bar segment rings by removing `overflow: hidden` with a `2px` segment gap, styled resting value chips as clickable pills, and raised dimmed subsumed-toggle opacity for readability.
+
 ## 0.13.0-beta.1
 
 Adds per-field fallback behavior (`triage_mode`) with ruleset-default inheritance, fixes the `Ruleset default` target slice bug, removes the redundant info icon in the Ruleset Popover, and updates YAML templates, examples, CLI metadata, and the bundled Agent Skill.
