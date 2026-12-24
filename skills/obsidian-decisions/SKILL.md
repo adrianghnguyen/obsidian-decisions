@@ -81,7 +81,8 @@ daily-notes:
   - **Presence:** `exists` (`true` / `false`)
   - **Numbers:** `lt`, `lte`, `gt`, `gte`
   - **Dates:** `before`, `on_or_before`, `after`, `on_or_after`
-  - **Virtual date keys:** `$date` (filename `YYYY-MM-DD` → `date`/`file-created`/`created` → `mtime`), `$filename_date`, `$mtime` (accepting relative windows like `"-30d"`, `"-7d"`, `"today"`, `"yesterday"`, or ISO dates).
+  - **Virtual date keys:** `$date` (filename `YYYY-MM-DD` → frontmatter `date` / `created` / `file-created` / `created_at` / `date_created`, overridable via root `date_fields` → `mtime`), `$filename_date`, `$mtime` (accepting relative windows like `"-30d"`, `"-7d"`, `"today"`, `"yesterday"`, or ISO dates).
+- **Customizing `$date` (`date_fields`):** Optional root-level array of frontmatter property names (no `$` prefix) in frontmatter or a single YAML block (e.g. `date_fields: [published_on, created_at]`) that overrides the default `$date` / `Auto` property fallback order vault-wide.
 - **Combining & missing-property semantics:**
   - `exclude` globs are unioned (global + ruleset).
   - `where` conditions are **ANDed** (global + ruleset) and **fail closed** when a property is missing — except `exists: false`, `not_contains`, and `not_contains_any`.

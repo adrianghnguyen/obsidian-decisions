@@ -969,6 +969,7 @@ export class DecisionsRunner {
           frontmatter,
           fileMtime: file.stat.mtime,
           range: timeRange,
+          dateFields: config.date_fields,
         })
       ) {
         stats.outsideTimeRange += 1;
@@ -1286,6 +1287,7 @@ export class DecisionsRunner {
             fileMtime: a.stat.mtime,
             source: range.source,
             frontmatterField: range.frontmatterField,
+            dateFields: config.date_fields,
           }) ?? a.stat.mtime;
         const dateB =
           resolveNoteDateUtc({
@@ -1294,6 +1296,7 @@ export class DecisionsRunner {
             fileMtime: b.stat.mtime,
             source: range.source,
             frontmatterField: range.frontmatterField,
+            dateFields: config.date_fields,
           }) ?? b.stat.mtime;
         return dateB - dateA;
       });
@@ -1395,6 +1398,7 @@ export class DecisionsRunner {
           frontmatter: frontmatterSnapshot,
           fileMtime: file.stat.mtime,
           range: options.timeRange,
+          dateFields: config.date_fields,
         })
       ) {
         result.skippedFiltered += 1;
@@ -1714,6 +1718,7 @@ export class DecisionsRunner {
             fileMtime: a.stat.mtime,
             source: range.source,
             frontmatterField: range.frontmatterField,
+            dateFields: config.date_fields,
           }) ?? a.stat.mtime;
         const dateB =
           resolveNoteDateUtc({
@@ -1722,6 +1727,7 @@ export class DecisionsRunner {
             fileMtime: b.stat.mtime,
             source: range.source,
             frontmatterField: range.frontmatterField,
+            dateFields: config.date_fields,
           }) ?? b.stat.mtime;
         return dateB - dateA;
       });
@@ -1844,6 +1850,7 @@ export class DecisionsRunner {
           frontmatter: frontmatterSnapshot,
           fileMtime: file.stat.mtime,
           range: options.timeRange,
+          dateFields: config.date_fields,
         })
       ) {
         summary.skippedFiltered += 1;

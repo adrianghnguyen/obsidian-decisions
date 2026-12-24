@@ -880,4 +880,103 @@ rulesets:
     expect(yamlSet.changed).toBe(true);
     expect(parseRulesetDocument(yamlSet.updated, "rules.yaml").config?.rulesets.daily.fields.mood.triage_mode).toBe("write_flags");
   });
+
+  it("parses and validates optional root date_fields in Markdown and YAML", () => {
+    const md = `---
+date_fields:
+  - published_on
+  - created_at
+  - published_on
+---
+
+\`\`\`yaml
+notes:
+  glob: "Notes/*.md"
+  version: 1
+  fields:
+    ready:
+      type: noul
+      instructions: "Ready?"
+\`\`\`
+`;
+    const parsedMd = parseRulesetDocument(md, "decision-plugin.md");
+    expect(parsedMd.errors).toEqual([]);
+    expect(parsedMd.config?.date_fields).toEqual(["published_on", "created_at"]);
+
+    const rawYaml = `
+date_fields: [written_on, date]
+rulesets:
+  notes:
+    glob: "Notes/*.md"
+    version: 1
+    fields:
+      ready:
+        type: noul
+        instructions: "Ready?"
+`;
+    const parsedYaml = parseRulesetYaml(rawYaml);
+    expect(parsedYaml.errors).toEqual([]);
+    expect(parsedYaml.config?.date_fields).toEqual(["written_on", "date"]);
+
+    const empty = parseRulesetYaml(`
+date_fields: []
+rulesets:
+  notes:
+    glob: "Notes/*.md"
+    version: 1
+    fields:
+      ready:
+        type: noul
+        instructions: "Ready?"
+`);
+    expect(empty.config).toBeNull();
+    expect(empty.errors.some((e) => e.includes("date_fields must be a non-empty array"))).toBe(true);
+
+    const dollar = parseRulesetYaml(`
+date_fields: ["$date", "created"]
+rulesets:
+  notes:
+    glob: "Notes/*.md"
+    version: 1
+    fields:
+      ready:
+        type: noul
+        instructions: "Ready?"
+`);
+    expect(dollar.config).toBeNull();
+    expect(dollar.errors.some((e) => e.includes('cannot start with "$"'))).toBe(true);
+
+    const nonString = parseRulesetYaml(`
+date_fields: [123]
+rulesets:
+  notes:
+    glob: "Notes/*.md"
+    version: 1
+    fields:
+      ready:
+        type: noul
+        instructions: "Ready?"
+`);
+    expect(nonString.config).toBeNull();
+    expect(nonString.errors.some((e) => e.includes("date_fields[0] must be a non-empty string"))).toBe(true);
+
+    const dupMd = `---
+date_fields: [published_on]
+---
+
+\`\`\`yaml
+date_fields: [created_at]
+notes:
+  glob: "Notes/*.md"
+  version: 1
+  fields:
+    ready:
+      type: noul
+      instructions: "Ready?"
+\`\`\`
+`;
+    const dupRes = parseRulesetDocument(dupMd, "decision-plugin.md");
+    expect(dupRes.config).toBeNull();
+    expect(dupRes.errors.some((e) => e.includes("duplicate global `date_fields`"))).toBe(true);
+  });
 });

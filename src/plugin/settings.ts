@@ -416,7 +416,9 @@ exclude_where:
     pasteHint: "Paste inside a rule, right under glob: (your folder line).",
     kind: "ruleset_section",
     yaml: `# $date is a built-in shortcut (not a Property you add):
-# 1. filename YYYY-MM-DD  2. date/file-created/created  3. edited
+# 1. filename YYYY-MM-DD  2. Properties below  3. last edited
+# Default: date, created, file-created, created_at, date_created
+# Customize at top of rules note: date_fields: [published_on]
 where:
   $date:
     on_or_after: "-30d"          # -7d, -30d, -2w, -3m, -1y, or date
@@ -684,9 +686,10 @@ where:
         id: "$date",
         label: "$date (auto)",
         badge: "Skipped if blank",
-        note: "Built-in shortcut (not a Property): 1. filename YYYY-MM-DD, 2. date/file-created/created, 3. last edited.",
-        yaml: `# Built-in shortcut (not a Property you add):
-# 1. filename YYYY-MM-DD  2. date/file-created/created  3. edited
+        note: "Built-in shortcut: 1. filename YYYY-MM-DD, 2. date/created/file-created/created_at/date_created (override via date_fields), 3. last edited.",
+        yaml: `# 1. filename YYYY-MM-DD  2. Properties  3. last edited
+# Default: date, created, file-created, created_at, date_created
+# Override at top of rules note: date_fields: [published_on]
 where:
   $date:
     on_or_after: "-30d"   # also: -7d, -2w, -3m, -1y, or date

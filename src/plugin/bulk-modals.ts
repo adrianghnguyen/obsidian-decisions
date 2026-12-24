@@ -22,6 +22,7 @@ import {
   isOverwriteEligibleEvaluation,
   shouldPrecheckOverwrite,
 } from "../core/evaluator";
+import { DEFAULT_AUTO_DATE_FIELDS } from "../core/filter";
 import { stripFrontmatter } from "../core/state";
 import type {
   BulkTimeRange,
@@ -224,7 +225,7 @@ export class BulkRunConfigModal extends Modal {
   private customFrom = "";
   private customTo = "";
   private dateSource: TimeRangeDateSource = "auto";
-  private dateFrontmatterField = "file-created";
+  private dateFrontmatterField = "";
 
   private buildTimeRange(): BulkTimeRange | undefined {
     if (this.timeRangePreset === "all") {
@@ -913,15 +914,20 @@ export class BulkRunConfigModal extends Modal {
         this.render();
       });
 
+      const effectiveDateFields =
+        this.config.date_fields && this.config.date_fields.length > 0
+          ? this.config.date_fields
+          : DEFAULT_AUTO_DATE_FIELDS;
+
       if (this.dateSource === "frontmatter") {
         const fmInput = sourceRow.createEl("input", {
           type: "text",
           cls: "decisions-time-range-fm-input",
           attr: {
             id: "decisions-date-fm-input",
-            placeholder: "file-created",
+            placeholder: effectiveDateFields[0] ?? "date",
             value: this.dateFrontmatterField,
-            "aria-label": "Frontmatter date property name",
+            "aria-label": "Date property name",
           },
         });
         fmInput.addEventListener("input", () => {
@@ -935,11 +941,11 @@ export class BulkRunConfigModal extends Modal {
 
       const sourceHint =
         this.dateSource === "auto"
-          ? "Checks filename YYYY-MM-DD first, then Properties (date / file-created / created), then last modified date."
+          ? `Checks filename YYYY-MM-DD first, then Properties (${effectiveDateFields.join(", ")}), then last edited date.`
           : this.dateSource === "filename"
             ? "Only matches notes with a YYYY-MM-DD date in the filename."
             : this.dateSource === "frontmatter"
-              ? "Reads a specific date property from Properties (defaults to file-created if left blank)."
+              ? `Reads a specific date property from Properties (if left blank, checks ${effectiveDateFields.join(", ")}).`
               : "Uses the date each note was last edited.";
       timeRangePanel.createDiv({
         cls: "decisions-time-range-hint",

@@ -109,10 +109,18 @@ my-ruleset:
 - **What happens if a property is blank or missing:** In `where`, blank/missing notes are skipped — except with `exists: false`, `not_contains`, and `not_contains_any`. In `exclude_where`, missing properties are ignored.
 - **How `$date` works (automatic date shortcut):** `$date` is **not** a Property you add to your notes — it's a built-in shortcut inside `where` / `exclude_where` that finds each note's date by checking three places in order:
   1. **Filename date first** — looks for `YYYY-MM-DD` in the filename (e.g. `2026-12-24 Standup.md`).
-  2. **Note Properties second** — checks `date`, then `file-created`, then `created` (using the first valid date found).
+  2. **Note Properties second** — by default checks `date`, `created`, `file-created`, `created_at`, and `date_created` (using the first valid date found).
   3. **Last edited date last** — falls back to the file's last-modified date.
+  - **Customize `$date` for your vault (optional):** Add `date_fields` at the top of your rules note (in frontmatter or a YAML block) to override the step 2 Property list without touching any individual rule:
+    ```yaml
+    ---
+    date_fields:
+      - published_on
+      - created_at
+    ---
+    ```
   - Comparisons use calendar days only (UTC, time-of-day ignored) and accept exact dates (`"2026-01-01"`), `"today"`, `"yesterday"`, or relative offsets (`"-7d"`, `"-30d"`, `"-2w"`, `"-3m"`, `"-1y"`).
-  - Use `$filename_date` to check *only* the filename date, `$mtime` to *always* use the last-edited date, or a Property name like `file-created:` to check only that Property.
+  - Use `$filename_date` to check *only* the filename date, `$mtime` to *always* use the last-edited date, or a Property name like `published_on:` to check only that Property.
 - **Tags and note links:** For `tags`, `#` and capitalization don't matter. Note links like `[[AI|Artificial Intelligence]]` match by note name (`AI`). True/false checks match `true` or `false` exactly.
 
 ### Running Rules in Order (Chaining)

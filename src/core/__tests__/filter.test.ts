@@ -869,6 +869,73 @@ describe("evaluateRulesetEligibility", () => {
         })
       ).toBe(false);
     });
+
+    it("supports broadened default date properties and custom date_fields overrides", () => {
+      const mtime = Date.UTC(2026, 0, 1, 0, 0, 0);
+
+      // Broadened default fallback picks up created_at and date_created
+      expect(
+        resolveNoteDateUtc({
+          filePath: "Notes/no-date.md",
+          frontmatter: { created_at: "2026-10-12" },
+          fileMtime: mtime,
+        })
+      ).toBe(Date.UTC(2026, 9, 12));
+
+      expect(
+        resolveNoteDateUtc({
+          filePath: "Notes/no-date.md",
+          frontmatter: { date_created: "2026-11-05" },
+          fileMtime: mtime,
+        })
+      ).toBe(Date.UTC(2026, 10, 5));
+
+      // Custom date_fields overrides default priority order
+      expect(
+        resolveNoteDateUtc({
+          filePath: "Notes/no-date.md",
+          frontmatter: { date: "2020-01-01", published_on: "2026-12-19" },
+          fileMtime: mtime,
+          dateFields: ["published_on", "date"],
+        })
+      ).toBe(Date.UTC(2026, 11, 19));
+
+      // Threaded through evaluateRulesetEligibility & evaluateRulesetEligibilityDetailed
+      const ruleset = makeRuleset({ where: { $date: { on_or_after: "-7d" } } });
+      expect(
+        evaluateRulesetEligibility({
+          filePath: "Notes/no-date.md",
+          frontmatter: { date: "2020-01-01", published_on: "2026-12-19" },
+          ruleset,
+          globalConfig: { date_fields: ["published_on"] },
+          fileMtime: mtime,
+          nowMs: fixedNow,
+        }).eligible
+      ).toBe(true);
+
+      expect(
+        evaluateRulesetEligibilityDetailed({
+          filePath: "Notes/no-date.md",
+          frontmatter: { date: "2026-12-19", published_on: "2020-01-01" },
+          ruleset,
+          globalConfig: { date_fields: ["published_on"] },
+          fileMtime: mtime,
+          nowMs: fixedNow,
+        }).eligible
+      ).toBe(false);
+
+      // Threaded through matchesBulkTimeRange
+      expect(
+        matchesBulkTimeRange({
+          filePath: "Notes/no-date.md",
+          frontmatter: { date: "2020-01-01", published_on: "2026-12-19" },
+          range: { preset: "last_7d" },
+          dateFields: ["published_on"],
+          fileMtime: mtime,
+          nowMs: fixedNow,
+        })
+      ).toBe(true);
+    });
   });
 });
 

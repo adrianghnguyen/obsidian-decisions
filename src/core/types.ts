@@ -114,6 +114,7 @@ export interface RulesetConfig {
 export interface DecisionsConfig {
   model?: string;
   triage_mode?: TriageMode;
+  date_fields?: string[];
   exclude?: string[];
   where?: FilterClause;
   exclude_where?: FilterClause;
