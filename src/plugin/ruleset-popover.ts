@@ -1,11 +1,11 @@
-import { Modal, type App, type TFile } from "obsidian";
+import { Modal, setIcon, type App, type TFile } from "obsidian";
 import type { DecisionsConfig } from "../core/types";
 import type { ActiveRulesetState, ActiveRulesetStatus } from "./runner";
 
 export interface RulesetPanelActions {
-  onPreviewActive: (rulesetId: string) => void;
-  onApplyActive: (rulesetId: string) => void;
-  onForcePreviewActive: (rulesetId: string) => void;
+  onPreviewActive: (rulesetId?: string) => void;
+  onApplyActive: (rulesetId?: string) => void;
+  onForcePreviewActive: (rulesetId?: string) => void;
   onOpenBulk: (rulesetId?: string) => void;
   onInitRuleset: () => void;
   onOpenRulesetNote: () => void;
@@ -23,24 +23,39 @@ export interface RulesetPanelState {
   statuses: ActiveRulesetStatus[];
 }
 
-function stateDotTooltip(state: ActiveRulesetState, detail?: string): string {
+function isActionableState(state: ActiveRulesetState): boolean {
+  return (
+    state === "new" ||
+    state === "note_changed" ||
+    state === "rule_changed" ||
+    state === "up_to_date"
+  );
+}
+
+function isPendingActiveState(state: ActiveRulesetState): boolean {
+  return (
+    state === "new" ||
+    state === "note_changed" ||
+    state === "rule_changed"
+  );
+}
+
+function shortStateLabel(state: ActiveRulesetState): string {
   switch (state) {
-    case "up_to_date":
-      return "Up to date — note and ruleset unchanged";
     case "new":
-      return "New — not yet classified by this ruleset";
+      return "new";
     case "note_changed":
-      return "Note edited since last classification";
+      return "edited";
     case "rule_changed":
-      return "Ruleset changed since last classification";
+      return "rule changed";
+    case "up_to_date":
+      return "up to date";
     case "filtered_out":
-      return detail ? `Skipped: ${detail}` : "Filtered out by ruleset filters";
+      return "filtered out";
     case "opt_out":
-      return "Skipped: note has decisions_skip: true";
-    case "no_match":
-      return "Does not match glob";
-    case "no_file":
-      return "No active note";
+      return "opted out";
+    default:
+      return "no match";
   }
 }
 
@@ -70,6 +85,11 @@ export function renderRulesetPanel(
 ): void {
   container.empty();
 
+  const totalPending = state.statuses.reduce(
+    (sum, s) => sum + (typeof s.pendingCount === "number" ? s.pendingCount : 0),
+    0
+  );
+
   // Header
   const header = container.createDiv({ cls: "decisions-popover-header" });
   header.createSpan({ cls: "decisions-popover-title", text: "Decisions" });
@@ -77,14 +97,16 @@ export function renderRulesetPanel(
   const headerMeta = !state.configExists
     ? "Setup required"
     : state.config
-      ? `${state.activeFile ? state.activeFile.name : "No active note"} · ${state.statuses.length} ${state.statuses.length === 1 ? "rule" : "rules"}`
+      ? `${state.statuses.length} ${state.statuses.length === 1 ? "ruleset" : "rulesets"} · ${
+          totalPending > 0 ? `${totalPending} pending` : "all up to date"
+        }`
       : `${state.errors.length} validation ${state.errors.length === 1 ? "error" : "errors"}`;
   header.createSpan({
     cls: `decisions-popover-meta ${state.configExists && !state.config ? "is-error" : ""}`,
     text: headerMeta,
   });
 
-  // Body
+  // Body (bulk-first ruleset cards)
   const body = container.createDiv({ cls: "decisions-popover-body" });
 
   if (!state.configExists) {
@@ -145,25 +167,19 @@ export function renderRulesetPanel(
     });
   } else {
     for (const status of state.statuses) {
-      const card = body.createDiv({ cls: "decisions-ruleset-card" });
+      const blockers = status.blockedByPrerequisites ?? [];
+      const topBlocker = blockers[0];
+      const isNeedsBackfillCard =
+        (status.eligibleCount ?? 0) === 0 && Boolean(topBlocker);
 
-      const topRow = card.createDiv({ cls: "decisions-ruleset-top" });
-      const nameGroup = topRow.createDiv({ cls: "decisions-ruleset-name-group" });
-      nameGroup.createSpan({ cls: "decisions-ruleset-id", text: status.rulesetId });
-      nameGroup.createSpan({
+      const card = body.createDiv({ cls: "decisions-ruleset-card is-bulk-first" });
+      const infoCol = card.createDiv({ cls: "decisions-ruleset-info" });
+
+      const topRow = infoCol.createDiv({ cls: "decisions-ruleset-title-row" });
+      topRow.createSpan({ cls: "decisions-ruleset-id", text: status.rulesetId });
+      topRow.createSpan({
         cls: "decisions-ruleset-version",
         text: `v${status.version}`,
-      });
-
-      const rightGroup = topRow.createDiv({ cls: "decisions-ruleset-badges" });
-      const tooltip = stateDotTooltip(status.activeState, status.activeDetail);
-      rightGroup.createSpan({
-        cls: stateDotClass(status.activeState),
-        attr: {
-          role: "img",
-          "aria-label": tooltip,
-          title: tooltip,
-        },
       });
 
       if (
@@ -172,7 +188,6 @@ export function renderRulesetPanel(
       ) {
         const eligible = status.eligibleCount ?? status.pendingCount ?? 0;
         const pending = status.pendingCount ?? eligible;
-        const topBlocker = status.blockedByPrerequisites?.[0];
         let badgeText: string;
         let badgeTooltip: string;
         let badgeExtraCls = "";
@@ -196,14 +211,14 @@ export function renderRulesetPanel(
           badgeText = `${pending} pending`;
           badgeTooltip = `${pending} pending of ${eligible} matching ${eligible === 1 ? "note" : "notes"}`;
         }
-        const countEl = rightGroup.createSpan({
+        const countEl = topRow.createSpan({
           cls: `decisions-ruleset-count${badgeExtraCls}`,
           text: badgeText,
         });
         countEl.setAttr("title", badgeTooltip);
 
         if (eligible > 0 && topBlocker) {
-          const backfillPill = rightGroup.createSpan({
+          const backfillPill = topRow.createSpan({
             cls: "decisions-ruleset-count is-needs-backfill",
             text: `+${topBlocker.blockedNoteCount} backfill`,
           });
@@ -216,29 +231,18 @@ export function renderRulesetPanel(
         }
       }
 
-      // Secondary line: always preserve active note's own skip detail, or glob
-      const blockers = status.blockedByPrerequisites ?? [];
-      const topBlocker = blockers[0];
-      const isNeedsBackfillCard =
-        (status.eligibleCount ?? 0) === 0 && Boolean(topBlocker);
-      const activeIsSkipped =
-        (status.activeState === "filtered_out" || status.activeState === "opt_out") &&
-        Boolean(status.activeDetail);
-      const detailText = activeIsSkipped
-        ? `This note: ${status.activeDetail}`
-        : status.glob;
-      card.createDiv({
-        cls: `decisions-ruleset-detail ${activeIsSkipped ? "is-filtered" : ""}`,
-        text: detailText,
+      infoCol.createDiv({
+        cls: "decisions-ruleset-detail",
+        text: status.glob,
       });
 
-      // Dedicated vault-wide backfill hint line (visible without hover, works on mobile)
       if (blockers.length > 0 && topBlocker) {
         const producersLabel = blockers.map((b) => b.rulesetId).join(", ");
-        const totalWaiting = new Set(blockers.flatMap((b) => b.blockedPaths)).size ||
+        const totalWaiting =
+          new Set(blockers.flatMap((b) => b.blockedPaths)).size ||
           topBlocker.blockedNoteCount;
         const prefix = isNeedsBackfillCard ? "" : "more ";
-        card.createDiv({
+        infoCol.createDiv({
           cls: "decisions-ruleset-backfill-hint",
           text: `${totalWaiting} ${prefix}${
             totalWaiting === 1 ? "note needs" : "notes need"
@@ -247,64 +251,156 @@ export function renderRulesetPanel(
       }
 
       if (status.description) {
-        card.createDiv({
+        infoCol.createDiv({
           cls: "decisions-ruleset-desc",
           text: status.description,
           attr: { title: status.description },
         });
       }
 
-      // Action buttons
-      const rowActions = card.createDiv({ cls: "decisions-ruleset-actions" });
-      const canActOnActive =
-        status.activeState === "new" ||
-        status.activeState === "note_changed" ||
-        status.activeState === "rule_changed" ||
-        status.activeState === "up_to_date";
-
-      const previewBtn = rowActions.createEl("button", { text: "Preview" });
-      previewBtn.disabled = !canActOnActive;
-      if (!canActOnActive && status.activeDetail) {
-        previewBtn.setAttr("title", status.activeDetail);
-      }
-      previewBtn.addEventListener("click", () => {
-        closePanel();
-        actions.onPreviewActive(status.rulesetId);
-      });
-
-      const applyBtn = rowActions.createEl("button", { text: "Apply" });
-      applyBtn.disabled = !canActOnActive;
-      if (!canActOnActive && status.activeDetail) {
-        applyBtn.setAttr("title", status.activeDetail);
-      }
-      applyBtn.addEventListener("click", () => {
-        closePanel();
-        actions.onApplyActive(status.rulesetId);
-      });
-
-      if (status.activeState === "filtered_out" || status.activeState === "opt_out") {
-        const forceBtn = rowActions.createEl("button", {
-          text: "Preview anyway",
-          cls: "decisions-btn-ghost",
-        });
-        forceBtn.setAttr(
-          "title",
-          "Run a preview ignoring where/exclude filters on this note"
-        );
-        forceBtn.addEventListener("click", () => {
-          closePanel();
-          actions.onForcePreviewActive(status.rulesetId);
-        });
-      }
-
-      const bulkBtn = rowActions.createEl("button", {
+      const isPendingCard = (status.pendingCount ?? 0) > 0;
+      const bulkBtn = card.createEl("button", {
         text: isNeedsBackfillCard ? "Backfill…" : "Bulk classify",
-        cls: `decisions-btn-bulk${isNeedsBackfillCard ? " is-backfill" : ""}`,
+        cls: `decisions-btn-bulk-cta${
+          isNeedsBackfillCard
+            ? " is-backfill"
+            : isPendingCard
+              ? " is-pending"
+              : " is-quiet"
+        }`,
+        attr: {
+          type: "button",
+          "aria-label": `${isNeedsBackfillCard ? "Backfill" : "Bulk classify"} ${status.rulesetId}`,
+        },
       });
       bulkBtn.addEventListener("click", () => {
         closePanel();
         actions.onOpenBulk(status.rulesetId);
       });
+    }
+  }
+
+  // Style C: Minimalist docked "This note" bar directly above footer
+  if (state.config && state.activeFile) {
+    const actionable = state.statuses.filter((s) => isActionableState(s.activeState));
+    const filtered = state.statuses.filter(
+      (s) => s.activeState === "filtered_out" || s.activeState === "opt_out"
+    );
+
+    if (actionable.length > 0 || filtered.length > 0) {
+      const isActionable = actionable.length > 0;
+      const strip = container.createDiv({
+        cls: `decisions-this-note-bar${isActionable ? " is-actionable" : " is-filtered"}`,
+      });
+
+      const metaCol = strip.createDiv({ cls: "decisions-this-note-meta" });
+      const titleLine = metaCol.createDiv({ cls: "decisions-this-note-title" });
+      const iconEl = titleLine.createSpan({ cls: "decisions-this-note-icon" });
+      setIcon(iconEl, "file-text");
+      titleLine.createSpan({
+        cls: "decisions-this-note-label",
+        text: "This note",
+      });
+      titleLine.createSpan({
+        cls: "decisions-this-note-file",
+        text: state.activeFile.name,
+        attr: { title: state.activeFile.path },
+      });
+
+      const statusLine = metaCol.createDiv({ cls: "decisions-this-note-status" });
+      let dotState: ActiveRulesetState;
+      let statusText: string;
+      const pendingMatches = actionable.filter((s) =>
+        isPendingActiveState(s.activeState)
+      );
+
+      if (actionable.length === 1) {
+        const s = actionable[0];
+        dotState = s.activeState;
+        statusText = `${s.rulesetId} · ${shortStateLabel(s.activeState)}`;
+      } else if (actionable.length > 1) {
+        const upToDateCount = actionable.length - pendingMatches.length;
+        dotState = pendingMatches[0]?.activeState ?? "up_to_date";
+        const parts: string[] = [];
+        if (pendingMatches.length > 0) parts.push(`${pendingMatches.length} pending`);
+        if (upToDateCount > 0) parts.push(`${upToDateCount} up to date`);
+        statusText = `${actionable.length} rulesets · ${parts.join(" · ")}`;
+      } else {
+        const f = filtered[0];
+        dotState = f.activeState;
+        if (filtered.length > 1) {
+          statusText = `Skipped by ${filtered.length} rulesets (${f.activeDetail ?? f.rulesetId})`;
+        } else {
+          statusText = f.activeDetail
+            ? `Skipped · ${f.activeDetail}`
+            : `Skipped by ${f.rulesetId}`;
+        }
+      }
+
+      statusLine.createSpan({ cls: stateDotClass(dotState) });
+      statusLine.createSpan({
+        cls: "decisions-this-note-status-text",
+        text: statusText,
+        attr: { title: statusText },
+      });
+
+      const actionsCol = strip.createDiv({ cls: "decisions-this-note-actions" });
+      if (isActionable) {
+        const targetId = actionable.length === 1 ? actionable[0].rulesetId : undefined;
+        const previewTargetLabel = targetId
+          ? targetId
+          : `${actionable.length} matching rulesets`;
+        const hasPending = pendingMatches.length > 0;
+
+        const previewBtn = actionsCol.createEl("button", {
+          text: "Preview",
+          attr: {
+            type: "button",
+            title: `Preview ${previewTargetLabel} on this note`,
+          },
+        });
+        previewBtn.addEventListener("click", () => {
+          closePanel();
+          actions.onPreviewActive(targetId);
+        });
+
+        if (hasPending) {
+          const applyTargetLabel =
+            pendingMatches.length === 1
+              ? pendingMatches[0].rulesetId
+              : `${pendingMatches.length} pending rulesets`;
+          const applyBtn = actionsCol.createEl("button", {
+            text: "Apply",
+            cls: "decisions-this-note-apply-btn",
+            attr: {
+              type: "button",
+              title: `Apply ${applyTargetLabel} to this note`,
+            },
+          });
+          applyBtn.addEventListener("click", () => {
+            closePanel();
+            actions.onApplyActive(targetId);
+          });
+        }
+      } else {
+        const targetId = filtered.length === 1 ? filtered[0].rulesetId : undefined;
+        const forceTitle =
+          filtered.length > 1
+            ? `Run a preview ignoring filters across ${filtered.length} matching rulesets on this note`
+            : "Run a preview ignoring where/exclude filters on this note";
+        const forceBtn = actionsCol.createEl("button", {
+          text: "Preview anyway",
+          cls: "decisions-btn-ghost",
+          attr: {
+            type: "button",
+            title: forceTitle,
+          },
+        });
+        forceBtn.addEventListener("click", () => {
+          closePanel();
+          actions.onForcePreviewActive(targetId);
+        });
+      }
     }
   }
 
