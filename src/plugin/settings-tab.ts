@@ -31,7 +31,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    new Setting(containerEl).setName("Gemini Decisions API").setHeading();
+    new Setting(containerEl).setName("Gemini connection").setHeading();
 
     new Setting(containerEl)
       .setName("Gemini API Key")
@@ -49,7 +49,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Default model")
-      .setDesc("Overridden if `model:` is set in your ruleset note or YAML file.")
+      .setDesc("AI model used by default. If your rules note specifies a different model, that one is used instead.")
       .addDropdown((dropdown) =>
         dropdown
           .addOption("gemini-decision-2", "gemini-decision-2 (recommended)")
@@ -61,14 +61,14 @@ export class DecisionsSettingTab extends PluginSettingTab {
           })
       );
 
-    new Setting(containerEl).setName("Ruleset configuration").setHeading();
+    new Setting(containerEl).setName("Rules note").setHeading();
 
     const validationContainer = containerEl.createDiv();
     let rulesetInputEl: HTMLInputElement | null = null;
 
     new Setting(containerEl)
       .setClass("decisions-settings-wrap")
-      .setName("Ruleset file path")
+      .setName("Rules note location")
       .setDesc(
         "Note in your vault containing your classification rules (.md or .yaml). Syncs across devices."
       )
@@ -117,7 +117,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
             const existing = this.app.vault.getAbstractFileByPath(path);
             if (!existing) {
               new Notice(
-                `No ruleset file found at "${path}". Click "Create example" to start one.`
+                `No rules note found at "${path}". Click "Create starter rules" to begin.`
               );
               return;
             }
@@ -134,10 +134,10 @@ export class DecisionsSettingTab extends PluginSettingTab {
           if (result.config) {
             const names = Object.keys(result.config.rulesets);
             box.setText(
-              `Valid ruleset file (${names.length} rulesets: ${names.join(", ")}).`
+              `All good! Found ${names.length} ${names.length === 1 ? "rule" : "rules"}: ${names.join(", ")}.`
             );
           } else {
-            box.createDiv({ text: "Validation errors:" });
+            box.createDiv({ text: "Problems found in your rules note:" });
             const ul = box.createEl("ul");
             for (const err of result.errors) {
               ul.createEl("li", { text: err });
@@ -146,7 +146,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
         })
       )
       .addButton((button) =>
-        button.setButtonText("Create example").onClick(async () => {
+        button.setButtonText("Create starter rules").onClick(async () => {
           const outcome = await createStarterRuleset(
             this.app,
             this.plugin.settings.rulesetPath
@@ -157,7 +157,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
           }
           await this.app.workspace.openLinkText(outcome.path, "", true);
           void this.plugin.refreshConfig();
-          new Notice(`Created starter ruleset at "${outcome.path}".`);
+          new Notice(`Created starter rules note at "${outcome.path}".`);
         })
       );
 
@@ -165,7 +165,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
     containerEl.appendChild(validationContainer);
 
     // Copyable YAML templates for every rule type & filter block
-    new Setting(containerEl).setName("YAML templates").setHeading();
+    new Setting(containerEl).setName("Rule templates (copy & paste)").setHeading();
     this.renderYamlTemplatesCard(containerEl);
 
     new Setting(containerEl).setName("Classification defaults").setHeading();
@@ -173,13 +173,13 @@ export class DecisionsSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("When AI isn't confident")
       .setDesc(
-        "Default fallback when a property falls below its confidence threshold. Skip keeps frontmatter clean; Flag adds needs_triage with suggestions; Best guesses applies the top guess anyway. Rulesets and individual fields can override this default via triage_mode."
+        "What to do when the AI isn't sure enough about a property. Leave blank keeps your Properties clean; Flag for review adds a needs_triage property with suggestions; Apply best guess fills in the AI's top pick anyway. You can override this per rule."
       )
       .addDropdown((dropdown) =>
         dropdown
-          .addOption("skip_flags", "Skip review flags (leave blank)")
-          .addOption("write_flags", "Flag for review (below threshold)")
-          .addOption("apply_best_guess", "Apply best guesses (below threshold)")
+          .addOption("skip_flags", "Leave blank")
+          .addOption("write_flags", "Flag for review")
+          .addOption("apply_best_guess", "Apply best guess")
           .setValue(this.plugin.settings.defaultTriageMode)
           .onChange(async (value) => {
             this.plugin.settings.defaultTriageMode = value as TriageMode;
@@ -240,7 +240,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("Preview before applying to multiple notes")
       .setDesc(
-        "Show a summary with value charts and diffs so you can approve changes before anything is written."
+        "Show a preview with charts and proposed property changes so you can approve them before anything is written."
       )
       .addToggle((toggle) =>
         toggle
@@ -254,7 +254,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
     new Setting(containerEl)
       .setName("Default sample size")
       .setDesc(
-        "Maximum notes checked per dry run. Larger folders can be processed a batch at a time."
+        "How many notes to check in each preview batch. Larger folders can be processed one batch at a time."
       )
       .addDropdown((dropdown) => {
         const allowedLimits = [0, 5, 10, 20, 50, 100];
@@ -270,7 +270,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
           .addOption("20", "20 notes")
           .addOption("50", "50 notes")
           .addOption("100", "100 notes")
-          .addOption("0", "All (uncapped)")
+          .addOption("0", "All matching notes")
           .setValue(String(normalizedLimit))
           .onChange(async (value) => {
             const parsed = Number.parseInt(value, 10);
@@ -288,22 +288,22 @@ export class DecisionsSettingTab extends PluginSettingTab {
         : DEFAULT_BULK_PARALLEL_THRESHOLD;
 
     const concurrencySetting = new Setting(containerEl)
-      .setName("Bulk concurrency")
+      .setName("Bulk run speed")
       .setDesc(
-        `How many API requests can run in parallel during bulk runs. Auto uses ${DEFAULT_AUTO_PARALLEL_WORKERS} workers at ${normalizedThreshold}+ pending notes and steps down automatically on 429 rate limits.`
+        `How many notes to check at the same time during bulk runs. Auto checks ${DEFAULT_AUTO_PARALLEL_WORKERS} at a time when ${normalizedThreshold}+ notes are waiting, and slows down automatically if Google asks it to pause.`
       );
     let autoOptionEl: HTMLOptionElement | null = null;
     concurrencySetting.addDropdown((dropdown) => {
       dropdown
         .addOption(
           "auto",
-          `Auto (${DEFAULT_AUTO_PARALLEL_WORKERS} parallel at ${normalizedThreshold}+ notes)`
+          `Auto (faster for ${normalizedThreshold}+ notes)`
         )
-        .addOption("1", "1 (sequential)")
-        .addOption("2", "2 parallel")
-        .addOption("4", "4 parallel")
-        .addOption("6", "6 parallel")
-        .addOption("8", "8 parallel")
+        .addOption("1", "1 at a time (slowest, safest)")
+        .addOption("2", "2 at a time")
+        .addOption("4", "4 at a time")
+        .addOption("6", "6 at a time")
+        .addOption("8", "8 at a time")
         .setValue(this.plugin.settings.bulkConcurrency)
         .onChange(async (value) => {
           this.plugin.settings.bulkConcurrency = value as BulkConcurrencySetting;
@@ -318,9 +318,9 @@ export class DecisionsSettingTab extends PluginSettingTab {
         cls: "decisions-settings-subrow",
       });
       new Setting(thresholdSubrow)
-        .setName("Parallel threshold (notes)")
+        .setName("Speed up when queue reaches")
         .setDesc(
-          `Switch from sequential to ${DEFAULT_AUTO_PARALLEL_WORKERS} parallel requests automatically when a bulk run has at least this many pending notes.`
+          `Automatically switch from 1 at a time to ${DEFAULT_AUTO_PARALLEL_WORKERS} at a time when a bulk run has at least this many notes.`
         )
         .addText((text) => {
           text.inputEl.setAttr("inputmode", "numeric");
@@ -332,10 +332,10 @@ export class DecisionsSettingTab extends PluginSettingTab {
               if (Number.isFinite(parsed) && parsed >= 1) {
                 this.plugin.settings.bulkParallelThreshold = parsed;
                 concurrencySetting.setDesc(
-                  `How many API requests can run in parallel during bulk runs. Auto uses ${DEFAULT_AUTO_PARALLEL_WORKERS} workers at ${parsed}+ pending notes and steps down automatically on 429 rate limits.`
+                  `How many notes to check at the same time during bulk runs. Auto checks ${DEFAULT_AUTO_PARALLEL_WORKERS} at a time when ${parsed}+ notes are waiting, and slows down automatically if Google asks it to pause.`
                 );
                 if (autoOptionEl) {
-                  autoOptionEl.textContent = `Auto (${DEFAULT_AUTO_PARALLEL_WORKERS} parallel at ${parsed}+ notes)`;
+                  autoOptionEl.textContent = `Auto (faster for ${parsed}+ notes)`;
                 }
                 await this.plugin.saveSettings();
               }
@@ -343,13 +343,13 @@ export class DecisionsSettingTab extends PluginSettingTab {
         });
     }
 
-    new Setting(containerEl).setName("Agent & CLI integration").setHeading();
+    new Setting(containerEl).setName("AI assistants & command line (optional)").setHeading();
 
     new Setting(containerEl)
       .setClass("decisions-settings-wrap")
-      .setName("Agent skill")
+      .setName("AI assistant guide (optional)")
       .setDesc(
-        `Install the bundled SKILL.md to ${VAULT_AGENT_SKILL_PATH} (auto-discovered vault-wide by AI agents). Pairs with \`obsidian decisions:help\`, \`decisions:validate\`, \`decisions:dry-run\`, and \`decisions:apply\`.`
+        `Optional: saves a guide file (${VAULT_AGENT_SKILL_PATH}) so external AI coding assistants know how to work with your rules and run Decisions from the command line.`
       )
       .addButton((button) =>
         button.setButtonText("Install / Update skill").onClick(async () => {
@@ -499,13 +499,17 @@ export class DecisionsSettingTab extends PluginSettingTab {
     const summary = details.createEl("summary", {
       cls: "decisions-yaml-ref-summary",
     });
-    summary.createSpan({ text: "Operators & dependency rules" });
+    summary.createSpan({ text: "Filter & chaining guide" });
     summary.createSpan({
       cls: "decisions-yaml-ref-summary-hint",
-      text: "Click chip for YAML",
+      text: "Click any option for an example",
     });
 
     const body = details.createDiv({ cls: "decisions-yaml-ref-body" });
+    body.createEl("p", {
+      cls: "decisions-yaml-ref-intro",
+      text: "Use where to choose which notes a rule runs on, or exclude_where to skip notes. Click any option below to preview and copy a ready-to-paste block.",
+    });
     const grid = body.createEl("dl", { cls: "decisions-yaml-ref-grid" });
 
     const exampleBox = body.createDiv({ cls: "decisions-yaml-ref-example" });
@@ -514,6 +518,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
     });
     const exampleMeta = exampleHeader.createDiv({
       cls: "decisions-yaml-ref-example-meta",
+      attr: { "aria-live": "polite" },
     });
     const exampleTitle = exampleMeta.createEl("code", {
       cls: "decisions-yaml-ref-example-title",
@@ -530,23 +535,23 @@ export class DecisionsSettingTab extends PluginSettingTab {
     let resetCopyTimer: number | null = null;
 
     const copyBtn = exampleHeader.createEl("button", {
-      text: "Copy",
+      text: "Copy block",
       cls: "decisions-yaml-ref-copy-btn",
-      attr: { type: "button", "aria-label": "Copy YAML example" },
+      attr: { type: "button", "aria-label": "Copy YAML example block" },
     });
     copyBtn.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(activeExample.yaml);
-        new Notice(`Copied ${activeExample.label} YAML example.`);
+        new Notice(`Copied ${activeExample.label} example block.`);
         copyBtn.setText("Copied!");
         if (resetCopyTimer !== null) window.clearTimeout(resetCopyTimer);
         resetCopyTimer = window.setTimeout(() => {
-          copyBtn.setText("Copy");
+          copyBtn.setText("Copy block");
           resetCopyTimer = null;
         }, 1400);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        new Notice(`Failed to copy YAML example: ${message}`);
+        new Notice(`Failed to copy example: ${message}`);
       }
     });
 
@@ -567,12 +572,12 @@ export class DecisionsSettingTab extends PluginSettingTab {
       exampleBadge.setText(example.badge);
       exampleNote.setText(example.note);
       exampleCode.setText(example.yaml);
-      copyBtn.setAttr("aria-label", `Copy ${example.label} YAML example`);
+      copyBtn.setAttr("aria-label", `Copy ${example.label} example block`);
       if (resetCopyTimer !== null) {
         window.clearTimeout(resetCopyTimer);
         resetCopyTimer = null;
       }
-      copyBtn.setText("Copy");
+      copyBtn.setText("Copy block");
     };
 
     for (const group of YAML_OPERATOR_REFERENCE_GROUPS) {
@@ -585,7 +590,7 @@ export class DecisionsSettingTab extends PluginSettingTab {
           attr: {
             type: "button",
             "aria-pressed": "false",
-            title: `Preview and copy ${item.label} YAML example`,
+            title: `Preview and copy ${item.label} example block`,
           },
         });
         btn.addEventListener("click", () => selectExample(item));
@@ -608,39 +613,36 @@ export class DecisionsSettingTab extends PluginSettingTab {
     };
 
     addRule([
+      { tag: "strong", text: "Every " },
       { tag: "code", text: "where" },
-      " conditions are ANDed (global + ruleset) and fail closed when a property is missing — except ",
+      { tag: "strong", text: " check must match" },
+      " — notes missing a property are skipped (except ",
       { tag: "code", text: "exists: false" },
       ", ",
       { tag: "code", text: "not_contains" },
       ", and ",
       { tag: "code", text: "not_contains_any" },
-      ".",
+      ").",
     ]);
     addRule([
+      { tag: "strong", text: "Any " },
       { tag: "code", text: "exclude_where" },
-      " conditions are ORed and fail open when a property is missing (missing values never exclude a note).",
+      { tag: "strong", text: " check skips the note" },
+      " — missing properties are ignored.",
     ]);
     addRule([
-      "Normalization: ",
-      { tag: "code", text: "tags" },
-      " strips ",
+      { tag: "strong", text: "Tags, links & chaining" },
+      " — ",
       { tag: "code", text: "#" },
-      " and compares case-insensitively; wikilinks (",
-      { tag: "code", text: "[[Target|Alias]]" },
-      ") match ",
-      { tag: "code", text: "Target" },
-      ".",
-    ]);
-    addRule([
-      { tag: "strong", text: "Inferred dependencies:" },
-      " there is no ",
-      { tag: "code", text: "depends_on" },
-      " key. Referencing another ruleset's output field in a fail-closed ",
+      " and capitalization don't matter in ",
+      { tag: "code", text: "tags" },
+      "; note links like ",
+      { tag: "code", text: "[[AI|Artificial Intelligence]]" },
+      " match by note name (",
+      { tag: "code", text: "AI" },
+      "); checking a property from another rule in ",
       { tag: "code", text: "where" },
-      " clause automatically makes it an upstream prerequisite, surfacing ",
-      { tag: "strong", text: "Needs backfill" },
-      " and chained multi-stage runs.",
+      " automatically runs that rule first when needed.",
     ]);
   }
 }

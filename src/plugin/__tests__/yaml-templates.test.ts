@@ -129,7 +129,7 @@ describe("YAML_SNIPPET_TEMPLATES", () => {
       "$filename_date",
       "$mtime",
       "exclude_where",
-      "inferred-dep",
+      "chain-rules",
     ]) {
       expect(ids.has(requiredId), `Missing operator example "${requiredId}"`).toBe(true);
     }

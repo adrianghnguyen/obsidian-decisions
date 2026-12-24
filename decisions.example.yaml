@@ -196,11 +196,11 @@ rulesets:
         write_mode: update
         instructions: "Relies on unexplained private wikilinks or TODOs that would confuse outside readers?"
 
-  # Chained example: no depends_on: key is needed.
-  # Referencing publish-guard's fields in a fail-closed where: clause
-  # automatically infers the dependency (publish-guard -> publish-ready).
+  # Chained example: no extra keyword needed.
+  # Checking publish-guard's properties inside where automatically links
+  # both rules (publish-guard -> publish-ready) so Step 1 runs first.
   publish-ready:
-    description: "Stage 2: runs automatically after publish-guard clears a note."
+    description: "Step 2: runs after publish-guard clears a note."
     glob: "Public/**/*.md"
     version: 1
     where:

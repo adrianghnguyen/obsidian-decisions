@@ -127,11 +127,11 @@ publish-guard:
 
 ## Publish Ready (Chained Example)
 
-There is no `depends_on:` key — referencing `publish-guard`'s output fields in a fail-closed `where:` clause automatically infers the prerequisite dependency (`publish-guard → publish-ready`) for backfill badges and chained bulk runs.
+No extra keyword needed — checking `publish-guard`'s properties inside `publish-ready`'s `where` filter automatically links both rules (`publish-guard → publish-ready`) so Step 1 runs first when needed.
 
 ```yaml
 publish-ready:
-  description: "Stage 2: runs automatically after publish-guard clears a note."
+  description: "Step 2: runs after publish-guard clears a note."
   glob: "Public/**/*.md"
   version: 1
   where:

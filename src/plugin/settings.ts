@@ -126,9 +126,9 @@ model: gemini-decision-2
 
 # Decisions Rules
 
-Rulesets defined in this note are read by the **Decisions** plugin. Put each ruleset in a fenced \`\`\`yaml\`\`\` (or \`\`\`decisions\`\`\`) code block so you can document your rubrics and thresholds right alongside the rules.
+Rulesets defined in this note are read by the **Decisions** plugin. Put each rule inside a \`\`\`yaml\`\`\` code block so you can keep notes and explanations right alongside your rules.
 
-This note is automatically excluded from matching any ruleset glob.
+This note is automatically skipped so your rules never run on it.
 
 ## Daily Notes
 
@@ -165,20 +165,20 @@ daily-notes:
         - "4 - Good"
         - "5 - Great"
     has_open_blockers:
-      type: noul
+      type: noul # yes/no (true or false)
       write_mode: update
       instructions: "Does the note mention an unresolved blocker or stuck task?"
 \`\`\`
 
 ## Inbox Triage
 
-Run-once classification and controlled multi-label tagging for incoming captures.
+One-time sorting and automatic tagging from your chosen tag list.
 
 \`\`\`yaml
 inbox-triage:
   glob: "Inbox/*.md"
   version: 1
-  track_body_hash: false
+  track_body_hash: false # check each note once (don't re-run after edits)
   auto_apply_threshold: 0.90
   fields:
     target_area:
@@ -296,8 +296,8 @@ export const YAML_SNIPPET_TEMPLATES: readonly YamlSnippetTemplate[] = [
   {
     id: "ruleset",
     label: "Ruleset",
-    summary: "Complete fenced YAML ruleset block to start a new rule in your ruleset note.",
-    pasteHint: "Paste anywhere in your .md ruleset note.",
+    summary: "Starter rule for a folder. Copy and paste this into your rules note to begin.",
+    pasteHint: "Paste anywhere in your rules note.",
     kind: "document",
     yaml: `\`\`\`yaml
 my-ruleset:
@@ -317,8 +317,8 @@ my-ruleset:
   {
     id: "noul",
     label: "Yes / No",
-    summary: "Boolean property (true or false) with optional descriptions for each outcome.",
-    pasteHint: "Paste indented under fields: inside a ruleset.",
+    summary: "Adds a checkbox property (true or false) from a yes/no question.",
+    pasteHint: "Paste under fields: inside any rule.",
     kind: "field",
     yaml: `has_action_item:
   type: noul
@@ -334,8 +334,8 @@ my-ruleset:
   {
     id: "choice",
     label: "Choice",
-    summary: "Pick one label from a fixed list of named categories with rubric descriptions.",
-    pasteHint: "Paste indented under fields: inside a ruleset.",
+    summary: "Picks one option from a list of categories you define.",
+    pasteHint: "Paste under fields: inside any rule.",
     kind: "field",
     yaml: `primary_area:
   type: choice
@@ -352,8 +352,8 @@ my-ruleset:
   {
     id: "score",
     label: "Score",
-    summary: "Assign a numeric score from an ordered rubric (0-based or 1-based).",
-    pasteHint: "Paste indented under fields: inside a ruleset.",
+    summary: "Gives a note a number rating (like 1 to 5) using your own scale.",
+    pasteHint: "Paste under fields: inside any rule.",
     kind: "field",
     yaml: `mood:
   type: score
@@ -371,8 +371,8 @@ my-ruleset:
   {
     id: "tags",
     label: "Auto-tags",
-    summary: "Append matching tags from a controlled list without removing existing tags.",
-    pasteHint: "Paste indented inside a ruleset alongside fields:.",
+    summary: "Adds matching tags from your approved list without removing existing tags.",
+    pasteHint: "Paste inside a rule, next to fields:.",
     kind: "ruleset_section",
     yaml: `tag_rules:
   description: "Optional tooltip describing these tag candidates."
@@ -386,15 +386,16 @@ my-ruleset:
   {
     id: "filters",
     label: "Filters",
-    summary: "Exclude paths or restrict which notes qualify using frontmatter conditions (eq, in, exists, contains, and more).",
-    pasteHint: "Paste indented inside a ruleset alongside glob:.",
+    summary: "Pick which notes a rule checks by skipping folders or checking note properties.",
+    pasteHint: "Paste inside a rule, next to glob:.",
     kind: "ruleset_section",
     yaml: `exclude:
   - "Templates/**"
   - "**/Archive/**"
 where:
-  # where conditions are ANDed and fail closed when missing
-  # (except exists: false, not_contains, not_contains_any)
+  # Only include notes where ALL of these match:
+  # (blank properties are skipped unless you use exists: false,
+  # not_contains, or not_contains_any)
   $date:
     on_or_after: "-30d"
   reviewed:
@@ -404,7 +405,7 @@ where:
   summary:
     exists: false
 exclude_where:
-  # exclude_where conditions are ORed and fail open when missing
+  # Skip a note if ANY of these match (blank properties ignored):
   tags:
     contains: "private"`,
   },
@@ -412,15 +413,15 @@ exclude_where:
     id: "time-range",
     label: "Time range",
     summary:
-      'Limit a ruleset to a rolling window ("-7d", "-30d", "today") or fixed calendar dates using $date, $filename_date, $mtime, or a frontmatter property.',
-    pasteHint: "Paste indented inside a ruleset alongside glob:.",
+      'Only check notes from a recent window ("-7d", "-30d", "today") or between two dates.',
+    pasteHint: "Paste inside a rule, next to glob:.",
     kind: "ruleset_section",
     yaml: `where:
-  # Auto-resolves filename YYYY-MM-DD -> date/file-created -> file modified time
+  # Uses filename YYYY-MM-DD, then date property, then last edited
   $date:
     on_or_after: "-30d"
     on_or_before: "today"
-  # Or pin a fixed range on a frontmatter property:
+  # Or use a specific date range on one of your Properties:
   # file-created:
   #   on_or_after: "2026-01-01"
   #   on_or_before: "2026-12-31"`,
@@ -429,13 +430,13 @@ exclude_where:
     id: "chained-rules",
     label: "Chained",
     summary:
-      "There is no depends_on key — any fail-closed where condition referencing another ruleset's output field automatically creates a prerequisite dependency.",
+      "Make one rule wait for another. Check a property from Step 1 inside Step 2's where filter — Decisions links them automatically.",
     pasteHint:
-      "Paste anywhere in your .md ruleset note. Running the downstream ruleset offers chained backfill.",
+      "Paste anywhere in your rules note. Running Step 2 offers to run Step 1 first.",
     kind: "document",
     yaml: `\`\`\`yaml
 publish-guard:
-  description: "Stage 1: flags private or confidential details."
+  description: "Step 1: checks for private or work details."
   glob: "Public/**/*.md"
   version: 1
   fields:
@@ -449,11 +450,11 @@ publish-guard:
       instructions: "Contains internal metrics or unreleased plans?"
 
 publish-ready:
-  description: "Stage 2: runs after publish-guard clears a note."
+  description: "Step 2: runs after publish-guard clears a note."
   glob: "Public/**/*.md"
   version: 1
   where:
-    # Referencing publish-guard's fields infers the dependency
+    # Checking Step 1's properties links both rules automatically
     contains_pii:
       eq: false
     work_confidential:
@@ -482,13 +483,13 @@ export interface YamlOperatorGroup {
 
 export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
   {
-    label: "Equality & sets",
+    label: "Match values",
     items: [
       {
         id: "eq",
         label: "eq",
-        badge: "fails closed",
-        note: "Exact match (booleans, numbers, normalized strings).",
+        badge: "Skipped if blank",
+        note: "Property equals this exact value (true/false, number, or text).",
         yaml: `where:
   reviewed:
     eq: false`,
@@ -496,8 +497,8 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
       {
         id: "not_eq",
         label: "not_eq",
-        badge: "fails closed",
-        note: "Present and not equal to target value.",
+        badge: "Skipped if blank",
+        note: "Property is filled in and does not equal this value.",
         yaml: `where:
   stage:
     not_eq: "archived"`,
@@ -505,8 +506,8 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
       {
         id: "in",
         label: "in",
-        badge: "fails closed",
-        note: "Matches any value in the list.",
+        badge: "Skipped if blank",
+        note: "Property matches any value in this list.",
         yaml: `where:
   status:
     in: ["draft", "active"]`,
@@ -514,8 +515,8 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
       {
         id: "not_in",
         label: "not_in",
-        badge: "fails closed",
-        note: "Present and not equal to any listed value.",
+        badge: "Skipped if blank",
+        note: "Property is filled in and is not in this list.",
         yaml: `where:
   status:
     not_in: ["done", "dropped"]`,
@@ -523,13 +524,13 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
     ],
   },
   {
-    label: "Lists & tags",
+    label: "Tags & lists",
     items: [
       {
         id: "contains",
         label: "contains",
-        badge: "fails closed",
-        note: "Tags strip # & ignore case; wikilinks match Target.",
+        badge: "Skipped if blank",
+        note: "List includes this item (for tags, # and case don't matter).",
         yaml: `where:
   tags:
     contains: "work"`,
@@ -537,8 +538,8 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
       {
         id: "contains_any",
         label: "contains_any",
-        badge: "fails closed",
-        note: "Matches when list includes at least one item.",
+        badge: "Skipped if blank",
+        note: "List includes at least one of these items (links match note name).",
         yaml: `where:
   topics:
     contains_any: ["[[AI]]", "[[PKM]]"]`,
@@ -546,8 +547,8 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
       {
         id: "not_contains",
         label: "not_contains",
-        badge: "passes if missing",
-        note: "Passes when list is absent or lacks the item.",
+        badge: "Includes blank notes",
+        note: "List does not include this item (notes without the property pass).",
         yaml: `where:
   tags:
     not_contains: "private"`,
@@ -555,8 +556,8 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
       {
         id: "not_contains_any",
         label: "not_contains_any",
-        badge: "passes if missing",
-        note: "Passes when absent or contains none of the items.",
+        badge: "Includes blank notes",
+        note: "List has none of these items (notes without the property pass).",
         yaml: `where:
   tags:
     not_contains_any: ["private", "archive"]`,
@@ -564,16 +565,16 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
     ],
   },
   {
-    label: "Presence",
+    label: "Blank or filled",
     items: [
       {
         id: "exists",
         label: "exists",
-        badge: "true: closed · false: passes",
-        note: "Checks whether a non-empty value is present.",
+        badge: "Checks blank / filled",
+        note: "Use false to find blank properties, or true to require one.",
         yaml: `where:
   summary:
-    exists: false # missing or empty`,
+    exists: false # blank or missing`,
       },
     ],
   },
@@ -583,8 +584,8 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
       {
         id: "lt",
         label: "lt",
-        badge: "fails closed",
-        note: "Strictly less than numeric threshold.",
+        badge: "Skipped if blank",
+        note: "Number is less than this value (e.g. under 3).",
         yaml: `where:
   mood:
     lt: 3`,
@@ -592,8 +593,8 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
       {
         id: "lte",
         label: "lte",
-        badge: "fails closed",
-        note: "Less than or equal to numeric threshold.",
+        badge: "Skipped if blank",
+        note: "Number is this value or lower (e.g. 3 or less).",
         yaml: `where:
   mood:
     lte: 3`,
@@ -601,8 +602,8 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
       {
         id: "gt",
         label: "gt",
-        badge: "fails closed",
-        note: "Strictly greater than numeric threshold.",
+        badge: "Skipped if blank",
+        note: "Number is higher than this value (e.g. above 2).",
         yaml: `where:
   mood:
     gt: 2`,
@@ -610,8 +611,8 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
       {
         id: "gte",
         label: "gte",
-        badge: "fails closed",
-        note: "Greater than or equal to numeric threshold.",
+        badge: "Skipped if blank",
+        note: "Number is this value or higher (e.g. 4 or more).",
         yaml: `where:
   mood:
     gte: 4`,
@@ -624,8 +625,8 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
       {
         id: "before",
         label: "before",
-        badge: "fails closed",
-        note: "ISO date, today, yesterday, or -7d / -30d / -1y.",
+        badge: "Skipped if blank",
+        note: "Date is earlier than this day (ISO date, today, or -7d / -30d).",
         yaml: `where:
   file-created:
     before: "2026-01-01"`,
@@ -633,8 +634,8 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
       {
         id: "on_or_before",
         label: "on_or_before",
-        badge: "fails closed",
-        note: "Inclusive upper date bound.",
+        badge: "Skipped if blank",
+        note: "Date is on this day or earlier.",
         yaml: `where:
   $date:
     on_or_before: "today"`,
@@ -642,8 +643,8 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
       {
         id: "after",
         label: "after",
-        badge: "fails closed",
-        note: "Strictly after the given calendar date.",
+        badge: "Skipped if blank",
+        note: "Date is later than this day.",
         yaml: `where:
   file-created:
     after: "2026-01-01"`,
@@ -651,8 +652,8 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
       {
         id: "on_or_after",
         label: "on_or_after",
-        badge: "fails closed",
-        note: "Inclusive lower date bound (great for rolling windows).",
+        badge: "Skipped if blank",
+        note: "Date is on this day or later (great for 'last 30 days').",
         yaml: `where:
   $date:
     on_or_after: "-30d"`,
@@ -660,13 +661,13 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
     ],
   },
   {
-    label: "Virtual date keys",
+    label: "Automatic dates",
     items: [
       {
         id: "$date",
         label: "$date",
-        badge: "fails closed",
-        note: "Filename YYYY-MM-DD -> frontmatter -> file mtime.",
+        badge: "Skipped if blank",
+        note: "Picks date automatically: filename date, property, or last edited.",
         yaml: `where:
   $date:
     on_or_after: "-30d"
@@ -675,8 +676,8 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
       {
         id: "$filename_date",
         label: "$filename_date",
-        badge: "fails closed",
-        note: "Uses only YYYY-MM-DD extracted from the filename.",
+        badge: "Skipped if blank",
+        note: "Uses only a YYYY-MM-DD date found in the note's filename.",
         yaml: `where:
   $filename_date:
     on_or_after: "-7d"`,
@@ -684,8 +685,8 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
       {
         id: "$mtime",
         label: "$mtime",
-        badge: "fails closed",
-        note: "Uses the file's last-modified timestamp.",
+        badge: "Skipped if blank",
+        note: "Uses the date the note was last edited.",
         yaml: `where:
   $mtime:
     on_or_after: "-14d"`,
@@ -693,13 +694,13 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
     ],
   },
   {
-    label: "Rules & chaining",
+    label: "Skip & chain",
     items: [
       {
         id: "exclude_where",
         label: "exclude_where",
-        badge: "ORed · fails open",
-        note: "Skips note if ANY matches; missing values never exclude.",
+        badge: "Skips if any match",
+        note: "Skips the note if ANY check matches (blank properties ignored).",
         yaml: `exclude_where:
   tags:
     contains: "private"
@@ -707,13 +708,13 @@ export const YAML_OPERATOR_REFERENCE_GROUPS: readonly YamlOperatorGroup[] = [
     eq: true`,
       },
       {
-        id: "inferred-dep",
-        label: "inferred dep",
-        badge: "auto-inferred",
-        note: "No depends_on key — fail-closed where on Stage 1 field.",
+        id: "chain-rules",
+        label: "chain rules",
+        badge: "Runs Step 1 first",
+        note: "No extra setup: checking a Step 1 property links rules automatically.",
         yaml: `where:
-  # Referencing another ruleset's output field creates a
-  # prerequisite automatically (e.g. from publish-guard)
+  # Checking a property created by Step 1 (publish-guard)
+  # makes Decisions run Step 1 first when needed
   contains_pii:
     eq: false`,
       },

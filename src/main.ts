@@ -78,7 +78,7 @@ export default class DecisionsPlugin extends Plugin {
     // including mobile where no status bar exists.
     this.addCommand({
       id: "run-ruleset",
-      name: "Run ruleset…",
+      name: "Open Decisions panel",
       callback: () => {
         void this.openRulesetPickerModal();
       },
@@ -86,7 +86,7 @@ export default class DecisionsPlugin extends Plugin {
 
     this.addCommand({
       id: "classify-active",
-      name: "Classify active note",
+      name: "Classify current note (preview)",
       checkCallback: (checking) => {
         const file = this.app.workspace.getActiveFile();
         if (!file) return false;
@@ -99,7 +99,7 @@ export default class DecisionsPlugin extends Plugin {
 
     this.addCommand({
       id: "open-ruleset-note",
-      name: "Open ruleset note",
+      name: "Open rules note",
       callback: () => {
         void this.openRulesetNote();
       },
@@ -107,7 +107,7 @@ export default class DecisionsPlugin extends Plugin {
 
     this.addCommand({
       id: "init-ruleset",
-      name: "Initialize ruleset",
+      name: "Create starter rules note",
       callback: () => {
         void this.initRuleset();
       },
@@ -247,14 +247,14 @@ export default class DecisionsPlugin extends Plugin {
 
     if (!loaded.exists) {
       el.setText("Decisions · setup");
-      el.setAttr("title", "No ruleset note found — click to initialize");
+      el.setAttr("title", "No rules note found — click to set up");
       return;
     }
 
     if (!loaded.config) {
       el.addClass("is-error");
       el.setText("Decisions · !");
-      el.setAttr("title", loaded.errors[0] ?? "Ruleset configuration error");
+      el.setAttr("title", loaded.errors[0] ?? "Problem in your rules note — click to see details");
       return;
     }
 
@@ -331,8 +331,8 @@ export default class DecisionsPlugin extends Plugin {
       (s) => s.activeState === "filtered_out" || s.activeState === "opt_out"
     );
     if (hasFiltered) {
-      el.setText("Decisions · filtered");
-      el.setAttr("title", "Active note matched a glob but was filtered out");
+      el.setText("Decisions · skipped");
+      el.setAttr("title", "This note is in a watched folder, but your rule filters skipped it");
       return;
     }
 
@@ -450,12 +450,12 @@ export default class DecisionsPlugin extends Plugin {
       await this.refreshConfig();
       new Notice(
         res.created
-          ? `Created starter ruleset at "${res.path}".`
-          : `Ruleset already exists at "${res.path}" — opened it.`
+          ? `Created starter rules note at "${res.path}".`
+          : `Rules note already exists at "${res.path}" — opened it.`
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      new Notice(`Failed to initialize ruleset: ${message}`);
+      new Notice(`Couldn't create starter rules note: ${message}`);
     }
   }
 
@@ -464,7 +464,7 @@ export default class DecisionsPlugin extends Plugin {
     const existing = this.app.vault.getAbstractFileByPath(path);
     if (!existing) {
       new Notice(
-        `Ruleset note not found at "${path}". Create or pick one in Settings → Decisions.`
+        `Rules note not found at "${path}". Create or pick one in Settings → Decisions.`
       );
       return;
     }
@@ -476,10 +476,10 @@ export default class DecisionsPlugin extends Plugin {
     if (loaded.config) {
       const ids = Object.keys(loaded.config.rulesets);
       new Notice(
-        `Decisions: valid (${ids.length} ${ids.length === 1 ? "ruleset" : "rulesets"}: ${ids.join(", ")}).`
+        `Decisions: your rules look good (${ids.length} ${ids.length === 1 ? "rule" : "rules"}: ${ids.join(", ")}).`
       );
     } else {
-      new Notice(`Decisions config error:\n${loaded.errors.join("\n")}`, 8000);
+      new Notice(`Problem in your rules note:\n${loaded.errors.join("\n")}`, 8000);
     }
   }
 
@@ -514,7 +514,7 @@ export default class DecisionsPlugin extends Plugin {
       existingMode?: "respect_rules" | "review_overwrites" | "overwrite_changed";
     }
   ): Promise<void> {
-    this.setJobStatus(`evaluating ${file.basename}...`);
+    this.setJobStatus(`checking ${file.basename}…`);
     try {
       const result = await this.runner.evaluateFile(file, {
         ...options,
@@ -596,9 +596,9 @@ export default class DecisionsPlugin extends Plugin {
       if (result.skippedReason === "no_match") {
         new Notice("No ruleset matched this note.");
       } else if (result.skippedReason === "decisions_skip") {
-        new Notice("Skipped: this note is marked decisions_skip: true.");
+        new Notice("Skipped: this note has decisions_skip turned on in its Properties.");
       } else if (result.skippedReason === "filtered_out") {
-        new Notice("Skipped by your ruleset filters.");
+        new Notice("Skipped by your rule filters.");
       } else if (result.skippedReason === "up_to_date") {
         new Notice("This note is already checked and up to date.");
       } else {
@@ -632,7 +632,7 @@ export default class DecisionsPlugin extends Plugin {
             void this.openBulkConfigModal(downstreamId);
           };
           if (options.chainedStageOrder && options.chainedStageOrder.length > 1) {
-            this.setJobStatus("running chained backfill…");
+            this.setJobStatus("running multi-step rules…");
             new ChainedBulkApplyProgressModal(
               this.app,
               this.runner,
