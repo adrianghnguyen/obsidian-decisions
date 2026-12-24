@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## 0.14.0
+
+Stable release promoting `0.14.0-beta.1`: bulk-first Style C status-bar popover, Step 1 dynamic swimlane label widths, Step 3 right-column-scoped filters with stretched note content, stronger dot-clicked active-row highlight, and UX Functional Reviewer fixes.
+
+- **Bulk-first status-bar popover (Style C):** Vault-wide header (`N rulesets · M pending` / `all up to date`), compact horizontal ruleset cards with a single CTA (`Bulk classify` high-contrast for pending, quiet for up-to-date, orange for `Backfill…`), bottom docked **"This note"** bar (`Preview` + `Apply` when pending, `Preview` only when up to date, `Preview anyway` when filtered/opted out, hidden when no match), and flex-column docking for `RulesetPickerModal`.
+- **Step 1 & Step 3 review polish:** Dynamic `--decisions-swim-label-w` (`56px`–`180px`) aligned across lanes, header, overlay, and axis with proper ellipsis + tooltip; Step 3 filters and active value pill scoped directly above the right-hand file list (all 4 filter pills on one row) with clean filename wrapping; stretched **Note content (what the AI read)** flush with the split grid; and upgraded dot-click selection to clear `valueFilter`, scroll via `scrollIntoView({ block: "nearest" })`, and pulse a crisp `--text-accent` border/tint highlight.
+
 ## 0.14.0-beta.1
 
 Refocuses the status-bar popover around bulk classification with a bottom docked "This note" bar (Style C), fixes Step 1 swimlane label clipping, scopes Step 3 filters directly above the file list, improves active-row visibility when clicking histogram dots, and stretches the "Note content" box to align with the split grid.
