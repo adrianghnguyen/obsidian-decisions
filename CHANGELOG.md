@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## 0.14.2-beta.2
+
+Adds interactive, copy-pasteable YAML example chips inside the Settings **Operators & dependency rules** disclosure without crowding the Settings tab.
+
+- **Interactive chip-to-example preview (`src/plugin/settings.ts`, `src/plugin/settings-tab.ts`, `styles.css`):** Exported `YAML_OPERATOR_REFERENCE_GROUPS` covering all 17 filter operators, 3 virtual date keys (`$date`, `$filename_date`, `$mtime`), `exclude_where`, and `inferred dep` (22 chips total). Clicking any chip swaps a single compact preview box showing its semantic badge (`fails closed`, `passes if missing`, `ORed · fails open`, `auto-inferred`), 1-line note, selectable YAML block (`user-select: text`), and one-click `Copy` button (`Copied!` + `Notice`). Pre-selects `eq` on open so interactivity is immediately clear.
+- **Schema tests (`src/plugin/__tests__/yaml-templates.test.ts`):** Validates every operator and dependency chip snippet against `parseRulesetDocument`.
+
 ## 0.14.2-beta.1
 
 Documents `where` / `eq` eligibility filters and automatically inferred rule dependencies across Settings, README, example rulesets, and the bundled Agent Skill.
