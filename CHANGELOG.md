@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## 0.14.2-beta.5
+
+Broadens `$date`'s default Property fallback list and adds optional root-level `date_fields` customization in the rules note (no new Settings UI clutter).
+
+- **Broadened `$date` defaults & root `date_fields` (`src/core/types.ts`, `src/core/ruleset-schema.ts`, `src/core/filter.ts`, `src/plugin/runner.ts`, `src/plugin/bulk-modals.ts`):** Expanded `DEFAULT_AUTO_DATE_FIELDS` to `["date", "created", "file-created", "created_at", "date_created"]`, added validated root-level `date_fields` array support (frontmatter or single YAML block, no `$`-prefixed entries, deduplicated), threaded `config.date_fields` through `evaluateRulesetEligibility`, `evaluateRulesetEligibilityDetailed`, `matchesBulkTimeRange`, and `resolveNoteDateUtc`, and changed the Bulk modal **Note Property** input from hardcoded `"file-created"` to empty with a dynamic placeholder/hint.
+- **Docs & tests (`src/plugin/settings.ts`, `README.md`, `skills/obsidian-decisions/SKILL.md`, `src/core/__tests__/filter.test.ts`, `src/core/__tests__/ruleset-schema.test.ts`):** Updated `Time range` template, `$date (auto)` chip, README, and Agent Skill with `date_fields` examples and added full unit test coverage.
+
 ## 0.14.2-beta.4
 
 Makes rule templates and filter chips self-explanatory at a glance and clearly explains how the `$date` shortcut resolves dates.
