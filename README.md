@@ -202,8 +202,10 @@ The plugin bundles a single-source-of-truth Agent Skill ([`skills/obsidian-decis
 - **Obsidian CLI commands** (registered via `registerCliHandler`; run serially):
   - `obsidian decisions:help [format=markdown|json]` — Returns live vault config (`rulesetPath`, `model`, loaded rulesets) plus the bundled Agent Skill.
   - `obsidian decisions:validate [format=text|json]` — Validates your configured ruleset note or YAML file.
-  - `obsidian decisions:dry-run path="<note.md>" [force=true] [fields=a,b] [existing=respect_rules|review_overwrites|overwrite_changed] [changed_only=true] [ignore-filters=true] [format=text|json]` — Runs a non-destructive single-note dry run and returns probabilities + unified diff.
-  - `obsidian decisions:apply path="<note.md>" | ruleset="<id>" [fields=a,b] [force=true] [existing=respect_rules|overwrite_changed] [limit=20] [confirm=true] [format=text|json]` — Applies evaluations with confirmation guards (`confirm=true` required for ruleset runs or `existing=overwrite_changed`).
+  - `obsidian decisions:dry-run path="<note.md>" [force=true] [fields=a,b] [existing=respect_rules|review_overwrites|overwrite_changed] [changed_only=true] [ignore-filters=true] [where='<json>'] [where_mode=and|replace|ignore] [format=text|json]` — Runs a non-destructive single-note preview and returns probabilities + unified diff.
+  - `obsidian decisions:apply path="<note.md>" | ruleset="<id>" [fields=a,b] [force=true] [existing=respect_rules|overwrite_changed] [limit=20] [where='<json>'] [where_mode=and|replace|ignore] [time_range=last_30d|<from>..<to>] [date_source=auto|filename|frontmatter|mtime] [date_field=<prop>] [confirm=true] [format=text|json]` — Applies evaluations with confirmation guards (`confirm=true` required for ruleset runs or `existing=overwrite_changed`).
+    - **Narrow a run to recent edits:** `time_range=last_30d date_source=mtime` (or `where='{"file.mtime":{"on_or_after":"-30d"}}'`). Custom date ranges like `time_range=-14d..today` or `2026-01-01..2026-06-30` also work.
+    - **Override a rule's default `where` window to process older notes:** pass `where_mode=ignore` (or `where_mode=replace` with a new `where` JSON filter). Because `where` is not part of a rule's saved hash, notes already processed at the current rule version stay skipped unless you also pass `force=true` — and `exclude`, `exclude_where`, and `decisions_skip` stay enforced.
   - `obsidian decisions:install-skill` — Installs or refreshes `.agents/skills/obsidian-decisions/SKILL.md`.
 
 ## Development

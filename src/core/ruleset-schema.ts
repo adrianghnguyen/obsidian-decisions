@@ -102,7 +102,7 @@ function validateExcludeGlobs(
   return result.length > 0 ? result : undefined;
 }
 
-function validateFilterClause(
+export function validateFilterClause(
   raw: unknown,
   path: string,
   errors: string[]

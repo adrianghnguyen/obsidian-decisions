@@ -167,6 +167,20 @@ obsidian vault="<VaultName>" decisions:dry-run path="Daily Notes/2026-12-20.md" 
 obsidian vault="<VaultName>" decisions:apply path="Daily Notes/2026-12-20.md" format=json
 obsidian vault="<VaultName>" decisions:apply ruleset="daily-notes" fields=mood existing=overwrite_changed limit=20 confirm=true format=json
 
+# Narrow a bulk run to notes modified in the last 30 days (no JSON quoting needed)
+obsidian vault="<VaultName>" decisions:apply ruleset="daily-notes" time_range=last_30d date_source=mtime limit=20 format=json
+
+# Compose a runtime where filter (ANDed with the ruleset's existing where by default)
+# On Windows PowerShell 5.1, escape inner quotes: 'where={\"file.mtime\":{\"on_or_after\":\"-30d\"}}'
+obsidian vault="<VaultName>" decisions:apply ruleset="daily-notes" where='{"file.mtime":{"on_or_after":"-30d"}}' limit=20 format=json
+
+# Backfill full history when a ruleset has a default where window (e.g. last 30 days):
+# decisions_state stamps still skip already-classified notes because where is excluded from rule hashes
+obsidian vault="<VaultName>" decisions:apply ruleset="daily-notes" where_mode=ignore limit=50 format=json
+
+# Replace the ruleset's where clause for one run (keeps exclude, exclude_where, and decisions_skip enforced)
+obsidian vault="<VaultName>" decisions:dry-run path="Daily Notes/2026-12-20.md" where='{"tags":{"contains":"#idea"}}' where_mode=replace format=json
+
 # Install or refresh this skill at .agents/skills/obsidian-decisions/SKILL.md
 obsidian vault="<VaultName>" decisions:install-skill
 ```
@@ -177,15 +191,26 @@ obsidian vault="<VaultName>" decisions:install-skill
 - `existing=respect_rules` (default) — honors YAML `write_mode`, excludes `fill_if_empty` existing values from `fieldPatches` / `diff`, and still populates `proposedValue`, `wouldChange`, `meetsThreshold`, `delta`, and `proposedOverwrites`.
 - `existing=review_overwrites` or `overwrite_changed` — includes eligible changed values (`meetsThreshold && wouldChange`) in `fieldPatches` / `diff` for preview.
 - `changed_only=true` — filters text output and `fieldEvaluations` listing to fields where `wouldChange === true`.
-- `ignore-filters=true` — bypasses `exclude`, `where`, and `exclude_where` eligibility filters for the dry run.
-- JSON adds: `existingMode`, `fieldsFilter`, `summary` (`evaluated`, `wouldChange`, `unchanged`, `triage`, `apply`, `kept`), `plans[].proposedOverwrites`, and per-field `wouldChange`, `meetsThreshold`, `delta`.
+- `ignore-filters=true` — bypasses `exclude`, `where`, and `exclude_where` eligibility filters for the dry run (cannot be combined with `where` or `where_mode`).
+- `where='<json>'` — optional runtime JSON filter clause using the same schema as YAML `where` (e.g., `'{"file.mtime":{"on_or_after":"-30d"}}'`).
+- `where_mode=and|replace|ignore` — how to combine runtime `where` with the ruleset's (and global) `where` clause:
+  - `and` (default) — strictly narrows by ANDing runtime `where` on top of existing `where`.
+  - `replace` — swaps global and ruleset `where` with runtime `where` (requires `where`).
+  - `ignore` — drops global and ruleset `where` for this run (cannot be combined with `where`). Useful for full-history backfills when a rule defaults to a rolling window; `decisions_state`, `decisions_skip`, `exclude`, and `exclude_where` remain enforced.
+- JSON adds: `existingMode`, `fieldsFilter`, `whereMode`, `where`, `summary` (`evaluated`, `wouldChange`, `unchanged`, `triage`, `apply`, `kept`), `plans[].proposedOverwrites`, and per-field `wouldChange`, `meetsThreshold`, `delta`.
 
-### `decisions:apply` Safety Guards
+### `decisions:apply` Safety Guards & Runtime Filters
 
 - Requires exactly one of `path="<note.md>"` or `ruleset="<id>"`.
 - `existing` accepts `respect_rules` (default) or `overwrite_changed`.
 - Requires `confirm=true` when `existing=overwrite_changed` or when targeting multiple notes via `ruleset=...`; otherwise prints the dry-run summary + diff without writing.
 - Default `limit=20` on `ruleset=...` runs (`limit=0` for uncapped).
+- Supports `where='<json>'` and `where_mode=and|replace|ignore` (same rules as `decisions:dry-run`; `exclude`, `exclude_where`, and `decisions_skip` stay enforced, and `decisions_state` stamps are never invalidated because eligibility filters are excluded from `#<ruleHash>`).
+- Bulk `ruleset=...` runs also accept quoting-free date window flags (rejected on single-note `path=...` runs):
+  - `time_range=all|last_7d|last_30d|last_90d|this_year|<from>..<to>` — `<from>` and `<to>` accept `YYYY-MM-DD`, ISO dates, `"today"`, `"yesterday"`, or relative offsets like `"-30d"`, and either side may be omitted (e.g. `2026-01-01..` or `..2026-06-30`).
+  - `date_source=auto|filename|frontmatter|mtime` — optional date source (default `auto`; requires a non-`all` `time_range`).
+  - `date_field=<property>` — optional frontmatter property name when `date_source=frontmatter`.
+- JSON adds: `whereMode`, `where`, and (for `ruleset=...`) `timeRange`.
 - Always skips notes with `decisions_skip: true`, even when `force=true`.
 - Never writes fields that fail `meetsThreshold` (and does not pollute `triage_suggestions` on overwrite failures).
 

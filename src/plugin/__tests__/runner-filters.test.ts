@@ -938,4 +938,110 @@ describe("DecisionsRunner filters", () => {
     });
     expect(result.totalApplied).toBe(3);
   });
+
+  it("supports runtime extraWhere and whereMode (and, replace, ignore) while keeping exclusions and stamps intact", async () => {
+    const oldNote = makeFile("Notes/old.md", Date.UTC(2024, 0, 10));
+    const recentNote = makeFile("Notes/recent.md", Date.UTC(2026, 5, 10));
+    const privateNote = makeFile("Notes/private.md", Date.UTC(2026, 5, 10));
+    const excludedPathNote = makeFile("Notes/Templates/tpl.md", Date.UTC(2026, 5, 10));
+    const optOutNote = makeFile("Notes/optout.md", Date.UTC(2024, 0, 10));
+
+    const { runner } = makeHarness([
+      { file: oldNote, frontmatter: { "file-created": "2024-01-10", priority: 2 } },
+      { file: recentNote, frontmatter: { "file-created": "2026-06-10", priority: 5 } },
+      {
+        file: privateNote,
+        frontmatter: { "file-created": "2026-06-10", priority: 5, tags: ["private"] },
+      },
+      { file: excludedPathNote, frontmatter: { "file-created": "2026-06-10", priority: 5 } },
+      {
+        file: optOutNote,
+        frontmatter: { "file-created": "2024-01-10", priority: 5, decisions_skip: true },
+      },
+    ]);
+
+    const config: DecisionsConfig = {
+      where: { priority: { gte: 2 } },
+      exclude: ["Notes/Templates/**"],
+      exclude_where: { tags: { contains: "private" } },
+      rulesets: {
+        rolling: {
+          glob: "Notes/**/*.md",
+          version: 1,
+          where: { "file-created": { on_or_after: "2026-01-01" } },
+          fields: { flag: { type: "noul", instructions: "Check?" } },
+        },
+      },
+    };
+
+    // and mode: narrows existing where (even on the same property `priority`)
+    const narrowed = await runner.runBulkDryRun({
+      config,
+      rulesetId: "rolling",
+      extraWhere: { priority: { lte: 4 } },
+      whereMode: "and",
+    });
+    expect(narrowed.items).toHaveLength(0);
+    expect(narrowed.skippedFiltered).toBe(4); // old, recent, private, Templates
+
+    // ignore mode: drops global + ruleset where for historical backfill, keeps exclude / exclude_where / decisions_skip
+    const ignored = await runner.runBulkDryRun({
+      config,
+      rulesetId: "rolling",
+      whereMode: "ignore",
+    });
+    expect(ignored.items.map((i) => i.path)).toEqual(["Notes/old.md", "Notes/recent.md"]);
+    expect(ignored.skippedOptOut).toBe(1);
+    expect(ignored.skippedFiltered).toBe(2); // private + Templates
+
+    // replace mode: replaces global + ruleset where with extraWhere while keeping safety exclusions
+    const replaced = await runner.runBulkDryRun({
+      config,
+      rulesetId: "rolling",
+      extraWhere: { "file-created": { before: "2025-01-01" } },
+      whereMode: "replace",
+    });
+    expect(replaced.items.map((i) => i.path)).toEqual(["Notes/old.md"]);
+    expect(replaced.skippedOptOut).toBe(1);
+    expect(replaced.skippedFiltered).toBe(3);
+
+    // evaluateFile also enforces whereMode="ignore" while still skipping decisions_skip when respectOptOut=true
+    const evalOld = await runner.evaluateFile(oldNote, {
+      config,
+      rulesetId: "rolling",
+      whereMode: "ignore",
+    });
+    expect(evalOld.plans).toHaveLength(1);
+
+    const evalOptOut = await runner.evaluateFile(optOutNote, {
+      config,
+      rulesetId: "rolling",
+      whereMode: "ignore",
+      force: true,
+      respectOptOut: true,
+    });
+    expect(evalOptOut.skippedReason).toBe("decisions_skip");
+
+    // Existing stamps remain up_to_date under whereMode="ignore" (where is not part of ruleHash)
+    const { hashBody, hashRuleset, formatStateStamp } = await import("../../core/state");
+    const bodyHash = await hashBody("Body");
+    const ruleHash = await hashRuleset(config.rulesets.rolling, "gemini-decision-2");
+    const stampedOld = makeFile("Notes/stamped-old.md", Date.UTC(2024, 0, 10));
+    const { runner: stampedRunner } = makeHarness([
+      {
+        file: stampedOld,
+        content: "Body",
+        frontmatter: {
+          "file-created": "2024-01-10",
+          decisions_state: [formatStateStamp("rolling", 1, bodyHash, ruleHash)],
+        },
+      },
+    ]);
+    const stampedRes = await stampedRunner.evaluateFile(stampedOld, {
+      config,
+      rulesetId: "rolling",
+      whereMode: "ignore",
+    });
+    expect(stampedRes.skippedReason).toBe("up_to_date");
+  });
 });
