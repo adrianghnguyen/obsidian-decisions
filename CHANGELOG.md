@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## 0.13.0
+
+Stable release promoting `0.13.0-beta.1` and `0.13.0-beta.2`: per-field fallback mode (`triage_mode`) with ruleset-default inheritance, information gestalt grouping across the bulk launch modal and Settings tab, clickable Step 2 value filtering/sorting, and UX review polish fixes.
+
+- **Per-field `triage_mode` & inheritance (`0.13.0-beta.1`):** Added optional `triage_mode` on `noul`, `choice`, and `score` field rules (`field -> ruleset -> root -> plugin setting` precedence), scoped Step 1 fallback controls with `Use ruleset default` reset, combined threshold + fallback persistence in the Reset/Save bar and footer checkbox, fixed `Ruleset default` target slice bug, removed the redundant popover info icon, and updated YAML templates, CLI metadata, and the bundled Agent Skill.
+- **Bulk launch modal & Settings tab gestalt (`0.13.0-beta.2`):** Grouped `BulkRunConfigModal` into four visual regions (**Scope**, **Which notes to include**, **Write behavior**, and **Run mode** with caution tint), combined **Time range**, custom **From / To** dates, and **Date source** into one attached sub-panel, dimmed subsumed re-check toggles when `force` is on, preserved scroll position and input focus across re-renders, and split **Automation & multi-device safety** into **Classification defaults**, **Auto-run on edit**, and **Bulk runs** with nested child sub-rows and `inputmode="numeric"`.
+- **Clickable Step 2 values & accessibility (`0.13.0-beta.2`):** Added `getWrittenFieldConfidence` (exact 1:1 parity with `summarizeBulkFieldOverviews`), made Step 2 **Values chosen** chips and bar segments clickable filters that sync Step 1 and filter Step 3 lowest-confidence first with a wrap-safe dismissible pill and combined-filter empty-state actions, fixed nested `role="button"` ARIA structure, unclipped active segment rings with a `2px` gap, and styled resting value chips as clickable pills.
+
 ## 0.13.0-beta.2
 
 Refines information gestalt across the bulk dry-run launch modal and Settings tab, adds clickable Step 2 value filtering/sorting in bulk review, and addresses findings from an independent UX functional review.
